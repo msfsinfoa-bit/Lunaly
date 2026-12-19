@@ -259,7 +259,7 @@ const stat = (n, l) => `<div class="glass card rv hov"><div class="num" data-cou
 app.get('/', (q, s) => {
   const u = S.get(cookie(q).sid), gs = Object.values(D.guilds);
   s.send(page(`
-${WS().s !== 'soon' ? `<a class="glass card rv hov" href="/wrapped" style="display:block;text-align:center;margin-bottom:20px"><span class="tag">NEW</span> &nbsp; Lunaly Wrapped ${WY} is ${WS().s === 'live' ? 'out now' : 'coming soon'}</a>` : ''}<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC bot for sessions, shifts and moderation.</p>
+${WS().s === 'counting' || WS().s === 'ready' ? `<a href="/wrapped" style="display:block">${cdHtml()}</a><br>` : WS().s === 'live' ? `<a class="glass card rv hov" href="/wrapped" style="display:block;text-align:center;margin-bottom:20px"><span class="tag">NEW</span> &nbsp; Lunaly Wrapped ${WY} is out now. Watch it</a>` : ''}<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC bot for sessions, shifts and moderation.</p>
 <div class="row" style="justify-content:center"><a class="btn p" href="${ids.base ? invite(ids.base) : '#'}">Add to Discord</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Support server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div></div>
 <div class="grid stats">${stat(gs.length, 'Servers set up')}${stat(gs.filter(g => g.plus).length, 'Lunaly+ servers')}${stat(CMDS.length, 'Slash commands')}</div>
 <h2 class="sec rv" id="features">Everything your sessions need</h2>
