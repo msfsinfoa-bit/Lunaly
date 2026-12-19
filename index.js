@@ -15,10 +15,11 @@ const ids = {}, clients = {}; // filled when bots log in
 /* ------------- storage (data.json) ------------- */
 let D = { theme: 'christmas', guilds: {} };
 try { D = JSON.parse(fs.readFileSync('data.json')); } catch {}
+D.wrapped ??= { at: 0, released: 0 };
 const save = () => fs.writeFileSync('data.json', JSON.stringify(D, null, 1));
 const gd = id => {
   const g = (D.guilds[id] ??= { key: '', plus: false, msg: '', shifts: {}, records: [] });
-  g.zones ??= []; g.reminders ??= []; g.activity ??= []; g.alertCh ??= '';
+  g.zones ??= []; g.reminders ??= []; g.activity ??= []; g.alertCh ??= ''; g.wrapped ??= false;
   return g;
 };
 
@@ -152,10 +153,12 @@ const boot = (key, token, cmds, handler, status) => {
 boot('base', E.LUNALY_TOKEN, CMDS, i => run(i, false), '/server ? Lunaly');
 boot('plus', E.LUNALY_PLUS_TOKEN, CMDS, i => run(i, true), 'Lunaly+');
 boot('theme', E.THEME_TOKEN, [mk('theme', 'Change the Lunaly website theme', c =>
-  c.addStringOption(o => o.setName('name').setDescription('Theme').setRequired(true).addChoices(...Object.entries(THEMES).map(([v, t]) => ({ name: t.n, value: v })))))],
+  c.addStringOption(o => o.setName('name').setDescription('Theme').setRequired(true).addChoices(...Object.entries(THEMES).map(([v, t]) => ({ name: t.n, value: v }))))),
+  mk('wrapped', 'Control the Lunaly Wrapped release', c => c.addStringOption(o => choice(o, 'action', 'Countdown', 'Release', 'Reset')))],
   async i => {
     if (!i.isChatInputCommand()) return;
     if (i.user.id !== E.OWNER_ID) return i.reply(eph(ui('Owner only')));
+    if (i.commandName === 'wrapped') return wrappedCmd(i);
     D.theme = i.options.getString('name'); save();
     i.reply(ui('Theme updated', `Website is now **${THEMES[D.theme].n}**.`, [link('View site', BASE)]));
   }, 'Themes');
@@ -217,8 +220,8 @@ details p{animation:fi .4s ease;margin:12px 0 0}
 footer{max-width:1000px;margin:70px auto 36px;padding:0 18px;text-align:center}footer .row{justify-content:center}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
 canvas#map{display:block;width:100%;border-radius:16px;background:rgba(0,0,0,.28)}
-</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
-<nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
+${WRAP_CSS}</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
+<nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/wrapped">Wrapped</a><a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
 <main>${body}</main>
 <footer><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Invite Lunaly</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Discord server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div>
 <p class="mut" style="margin-top:20px">${esc(NAME)} is not affiliated with Roblox or Emergency Response: Liberty County.</p></footer>
@@ -244,7 +247,7 @@ app.post('/stripe', express.raw({ type: '*/*' }), (q, s) => {
   const ok = h.v1 && crypto.createHmac('sha256', E.STRIPE_WHSEC || '').update(h.t + '.' + q.body).digest('hex') === h.v1;
   if (!ok) return s.sendStatus(400);
   const ev = JSON.parse(q.body), g = ev.data.object.metadata?.guild;
-  if (g && ev.type === 'checkout.session.completed') { gd(g).plus = true; save(); }
+  if (g && ev.type === 'checkout.session.completed') { if (ev.data.object.metadata.kind === 'wrapped') gd(g).wrapped = true; else gd(g).plus = true; save(); }
   if (g && ev.type === 'customer.subscription.deleted') { gd(g).plus = false; save(); }
   s.sendStatus(200);
 });
@@ -256,7 +259,7 @@ const stat = (n, l) => `<div class="glass card rv hov"><div class="num" data-cou
 app.get('/', (q, s) => {
   const u = S.get(cookie(q).sid), gs = Object.values(D.guilds);
   s.send(page(`
-<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC bot for sessions, shifts and moderation.</p>
+${WS().s !== 'soon' ? `<a class="glass card rv hov" href="/wrapped" style="display:block;text-align:center;margin-bottom:20px"><span class="tag">NEW</span> &nbsp; Lunaly Wrapped ${WY} is ${WS().s === 'live' ? 'out now' : 'coming soon'}</a>` : ''}<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC bot for sessions, shifts and moderation.</p>
 <div class="row" style="justify-content:center"><a class="btn p" href="${ids.base ? invite(ids.base) : '#'}">Add to Discord</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Support server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div></div>
 <div class="grid stats">${stat(gs.length, 'Servers set up')}${stat(gs.filter(g => g.plus).length, 'Lunaly+ servers')}${stat(CMDS.length, 'Slash commands')}</div>
 <h2 class="sec rv" id="features">Everything your sessions need</h2>
@@ -265,7 +268,8 @@ app.get('/', (q, s) => {
 <div class="grid">${feat('1', 'Invite the bot', 'Add Lunaly to your Discord server with one click.')}${feat('2', 'Link ER:LC', 'Paste your server key with /setup or on the dashboard.')}${feat('3', 'Run your session', 'Use /session, /shift and the rest. You are live.')}</div>
 <h2 class="sec rv" id="pricing">Simple pricing</h2>
 <div class="grid"><div class="glass card rv hov"><h3>Lunaly</h3><div class="num">Free</div><ul class="ck"><li>Server info and players</li><li>Sessions, shifts and logs</li><li>In-game commands</li><li>Web dashboard</li></ul><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Add Lunaly</a></div></div>
-<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Your own Lunaly+ bot</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li><li>More features as they launch</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div></div>
+<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Your own Lunaly+ bot</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li><li>More features as they launch</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div>
+<div class="glass card rv hov"><span class="tag">ONE-TIME</span><h3>Wrapped ${WY}</h3><div class="num">${WLABEL}</div><ul class="ck"><li>Animated year in review of your server</li><li>Staff hours, top staff and CAD stats</li><li>Full screen story with music</li><li>Free with Lunaly+</li></ul><div class="row"><a class="btn" href="/wrapped">Learn more</a></div></div></div>
 <h2 class="sec rv" id="faq">Questions</h2>
 <div class="faq">${faq('Where do I find my ER:LC server key?', 'Open your ER:LC private server settings in game and copy the Server Key, then use /setup or paste it on your dashboard.')}${faq('Do I need a second bot for Lunaly+?', 'Yes. After upgrading, your dashboard shows an invite link for the Lunaly+ bot. Add it to the same server.')}${faq('Can I cancel Lunaly+?', 'Yes, any time from your server dashboard.')}${faq('Who can use the dashboard?', 'Anyone with the Manage Server permission in your Discord server.')}${SUPPORT ? faq('I need help.', `Join our <a href="${esc(SUPPORT)}" style="text-decoration:underline">support server</a> and ask.`) : ''}</div>
 `, u));
@@ -391,6 +395,7 @@ const tiles = (id, p) => `<div class="grid">${[
   ['zones', 'Safe Zones', 'Draw zones and get alerts when players enter.', 1],
   ['reminders', 'In-game Reminders', 'Automatic hints and messages on a timer.', 1],
   ['cad', 'CAD', 'Warrants, BOLOs, citations and arrests.', 1],
+  ['wrapped', 'Wrapped ' + WY, 'Your server year in review, with music.'],
 ].map(t => tile(id, p, t[0], t[1], t[2], t[3])).join('')}</div>`;
 const extraHtml = (G, id) => !G.plus ? '' : `<br><div class="glass card"><h3>Alerts channel</h3><p class="mut">Safe zone alerts are posted here. Turn on Developer Mode in Discord, right click the channel and copy its ID.</p>
 <form method="post" action="/g/${id}/alert"><input name="ch" placeholder="Channel ID" value="${esc(G.alertCh)}"><button class="btn p">Save</button></form></div><br>
@@ -538,6 +543,241 @@ setInterval(async () => {
     } catch {}
   }
 }, 20000);
+
+/* ------------- Wrapped (countdown, release command, story with music, payments) ------------- */
+const WY = new Date().getFullYear();
+const WP = +E.WRAPPED_CENTS || 299, WLABEL = '$' + (WP / 100).toFixed(2), WMUSIC = E.WRAPPED_MUSIC_URL || '';
+const wOk = G => G.plus || G.wrapped;
+// state: soon (not started) | counting | ready (countdown done, waiting for /wrapped Release) | live
+const WS = () => {
+  const w = D.wrapped, n = Date.now();
+  if (w.released) return { s: 'live', ms: 0 };
+  if (!w.at) return { s: 'soon', ms: 0 };
+  return n >= w.at ? { s: 'ready', ms: 0 } : { s: 'counting', ms: w.at - n };
+};
+// owner command on the Theme bot: /wrapped Countdown | Release | Reset
+const wrappedCmd = i => {
+  const a = i.options.getString('action'), w = D.wrapped;
+  if (a === 'countdown') { D.wrapped = { at: Date.now() + 30 * 60000, released: 0 }; save(); return i.reply(ui('Countdown started', '**30 minutes** until release.\nWhen it hits zero, run `/wrapped Release`.', [link('Open countdown', BASE + '/wrapped')])); }
+  if (a === 'release') { D.wrapped = { at: w.at || Date.now(), released: Date.now() }; save(); return i.reply(ui('Wrapped is live', `Lunaly Wrapped ${WY} is out. Everyone can watch it now.`, [link('Watch Wrapped', BASE + '/wrapped')])); }
+  D.wrapped = { at: 0, released: 0 }; save();
+  return i.reply(eph(ui('Wrapped reset', 'Back to "coming soon".')));
+};
+
+const WRAP_CSS = `
+.cdt{font-size:clamp(64px,15vw,160px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;margin:18px 0;background:linear-gradient(90deg,#fff,var(--a),var(--b),#fff);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 6s linear infinite}
+#wv{position:fixed;inset:0;z-index:100;color:#fff;overflow:hidden;cursor:pointer;user-select:none;-webkit-user-select:none}
+#wc{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.wbars{position:absolute;top:14px;left:14px;right:14px;display:flex;gap:5px;z-index:3}
+.wbars span{flex:1;height:4px;border-radius:4px;background:rgba(255,255,255,.25);overflow:hidden}
+.wbars b{display:block;height:100%;width:0;background:#fff}
+.wbars .d b{width:100%}.wbars .a b{animation:wfill linear forwards}
+@keyframes wfill{to{width:100%}}
+.wtop{position:absolute;top:30px;right:14px;display:flex;gap:8px;z-index:3}
+.wb{padding:7px 14px;border-radius:99px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.3);color:#fff;font:600 13px inherit;cursor:pointer;backdrop-filter:blur(8px)}
+.wst{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:80px 24px 40px;z-index:2}
+.ws{max-width:900px;width:100%}
+.ws>*{opacity:0;animation:wup .85s cubic-bezier(.2,.8,.2,1) forwards}
+.ws>*:nth-child(2){animation-delay:.25s}.ws>*:nth-child(3){animation-delay:.7s}.ws>*:nth-child(4){animation-delay:1.1s}.ws>*:nth-child(5){animation-delay:1.4s}
+@keyframes wup{from{opacity:0;transform:translateY(42px) scale(.96)}to{opacity:1;transform:none}}
+.wk{font-size:clamp(18px,3.2vw,30px);font-weight:600;color:rgba(255,255,255,.88);margin:0 0 10px}
+.wsub{font-size:clamp(16px,2.6vw,26px);color:rgba(255,255,255,.8);margin:14px 0 0}
+.wh{font-size:clamp(46px,11vw,128px);line-height:1;margin:0;font-weight:800}
+.wn{font-size:clamp(80px,24vw,230px);line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
+.wn small{font-size:.22em;font-weight:700;margin-left:.2em;color:#fff}
+.wg{display:inline-block;background:linear-gradient(90deg,#fff,var(--a),var(--b),#fff);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 5s linear infinite}
+.wl{list-style:none;padding:0;margin:20px auto 0;max-width:640px;text-align:left}
+.wl li{display:flex;align-items:center;gap:16px;padding:14px 22px;margin:10px 0;border-radius:20px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);font-size:clamp(18px,3vw,28px);opacity:0;animation:wup .7s cubic-bezier(.2,.8,.2,1) forwards}
+.wl span{font-weight:800;color:var(--b);width:1.4em}.wl b{flex:1}.wl em{font-style:normal;opacity:.8}
+@media(prefers-reduced-motion:reduce){.ws>*,.wl li{opacity:1!important}}
+`;
+
+// countdown box (shared by /wrapped and the server Wrapped page)
+const CD_JS = `(function(){var el=document.getElementById('cd');if(!el)return;
+var t=el.querySelector('.cdt'),l=el.querySelector('.cdl'),dl=0,st='soon';
+function setS(s,ms){st=s;dl=Date.now()+ms}
+function p2(n){return (n<10?'0':'')+n}
+function r(){
+  if(st==='soon'){t.textContent='--:--';l.textContent='Wrapped is coming soon';return}
+  var ms=st==='counting'?Math.max(0,dl-Date.now()):0,s=Math.ceil(ms/1000);
+  t.textContent=p2(Math.floor(s/60))+':'+p2(s%60);
+  if(ms>0){var m=Math.ceil(ms/60000);l.textContent=(ms<=60000?'Less than a minute':m+(m===1?' minute':' minutes'))+' until release'}
+  else l.textContent='Countdown finished. Release incoming...';
+}
+function poll(){fetch('/api/wrapped').then(function(x){return x.json()}).then(function(d){if(d.s==='live'){location.reload();return}setS(d.s,d.ms||0)}).catch(function(){})}
+setS(el.dataset.s,+el.dataset.ms);r();setInterval(r,250);setInterval(poll,3000);
+})();`;
+const cdHtml = () => { const w = WS(); return `<div class="glass card hero" id="cd" data-s="${w.s}" data-ms="${w.ms}"><span class="tag">WRAPPED ${WY}</span><div class="cdt">--:--</div><p class="cdl mut" style="font-size:20px;margin:0"></p></div><script>${CD_JS}</script>`; };
+
+// the story player: full screen slides, count-up numbers, confetti, and a generated music track (or WRAPPED_MUSIC_URL)
+const WRAP_JS = `(function(){
+var T=window.WT;
+function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function Music(url){
+  var api={beat:null},ctx,master,timer,step=0,nx=0,aud=null,noise,spb=60/112/4,chords=[[57,60,64],[53,57,60],[48,52,55],[55,59,62]];
+  function fr(m){return 440*Math.pow(2,(m-69)/12)}
+  function tone(t,m,d,ty,v){var o=ctx.createOscillator(),g=ctx.createGain();o.type=ty;o.frequency.value=fr(m);g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(v,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+d);o.connect(g);g.connect(master);o.start(t);o.stop(t+d+0.05)}
+  function kick(t){var o=ctx.createOscillator(),g=ctx.createGain();o.frequency.setValueAtTime(150,t);o.frequency.exponentialRampToValueAtTime(40,t+0.15);g.gain.setValueAtTime(0.8,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.28);o.connect(g);g.connect(master);o.start(t);o.stop(t+0.3)}
+  function hat(t){var s=ctx.createBufferSource(),f=ctx.createBiquadFilter(),g=ctx.createGain();s.buffer=noise;f.type='highpass';f.frequency.value=7000;g.gain.setValueAtTime(0.12,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.05);s.connect(f);f.connect(g);g.connect(master);s.start(t);s.stop(t+0.06)}
+  function sched(i,t){
+    var bar=Math.floor(i/16),p=i%16,c=chords[bar%4];
+    if(p===0)c.forEach(function(m){tone(t,m,spb*16,'sine',0.05)});
+    if(bar>=1&&p%4===0){kick(t);if(api.beat)setTimeout(function(){api.beat&&api.beat()},Math.max(0,(t-ctx.currentTime)*1000))}
+    if(bar>=1&&p%4===2)hat(t);
+    if(p%2===0)tone(t,c[(p/2)%3]+12,spb*1.8,'triangle',0.07);
+    if(bar>=2&&p%4===1)tone(t,c[(p+1)%3]+24,spb*1.2,'sine',0.04);
+    if(p===0||p===6||p===8||p===14)tone(t,c[0]-12,spb*2,'sine',0.22);
+  }
+  api.start=function(){
+    if(url){aud=new Audio(url);aud.loop=true;aud.volume=0.8;aud.play().catch(function(){});return}
+    var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+    ctx=new AC();master=ctx.createGain();master.gain.setValueAtTime(0.0001,ctx.currentTime);master.gain.exponentialRampToValueAtTime(0.5,ctx.currentTime+1.5);
+    var cp=ctx.createDynamicsCompressor();master.connect(cp);cp.connect(ctx.destination);
+    noise=ctx.createBuffer(1,Math.floor(ctx.sampleRate*0.5),ctx.sampleRate);var d=noise.getChannelData(0);for(var i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+    step=0;nx=ctx.currentTime+0.1;
+    timer=setInterval(function(){while(nx<ctx.currentTime+0.25){sched(step,nx);nx+=spb;step++}},50);
+  };
+  api.mute=function(m){if(aud)aud.muted=m;if(master)master.gain.setTargetAtTime(m?0.0001:0.5,ctx.currentTime,0.05)};
+  api.stop=function(){
+    clearInterval(timer);if(aud){aud.pause();aud=null}
+    if(ctx){var c=ctx,g=master;g.gain.setTargetAtTime(0.0001,c.currentTime,0.12);setTimeout(function(){c.close()},900);ctx=null}
+  };
+  return api;
+}
+function play(slides,m){
+  if(document.getElementById('wv')){m.stop();return}
+  var DUR=5600,cur=-1,tm,alive=true,pulse=0,muted=false,P=[],A=[],W,H;
+  var ov=document.createElement('div');ov.id='wv';
+  ov.innerHTML='<canvas id="wc"></canvas><div class="wbars">'+slides.map(function(){return '<span><b></b></span>'}).join('')+'</div><div class="wtop"><button class="wb" id="wm">Sound on</button><button class="wb" id="wx">Close</button></div><div class="wst"></div>';
+  document.body.appendChild(ov);document.body.style.overflow='hidden';
+  var st=ov.querySelector('.wst'),bars=[].slice.call(ov.querySelectorAll('.wbars span')),cv=ov.querySelector('#wc'),g=cv.getContext('2d');
+  function rs(){W=cv.width=innerWidth;H=cv.height=innerHeight}rs();addEventListener('resize',rs);
+  for(var k=0;k<50;k++)A.push({x:Math.random()*W,y:Math.random()*H,r:1+Math.random()*3,v:.2+Math.random()*.6});
+  function burst(n){var cs=[T.a,T.b,'#ffffff'];for(var k=0;k<n;k++){var a=Math.random()*6.283,s=4+Math.random()*10;P.push({x:W/2,y:H*.42,vx:Math.cos(a)*s,vy:Math.sin(a)*s-5,r:2+Math.random()*4,c:cs[k%3],l:1})}}
+  function loop(){
+    if(!alive)return;g.clearRect(0,0,W,H);g.globalAlpha=.35;g.fillStyle='#fff';
+    A.forEach(function(p){p.y-=p.v;if(p.y<-5){p.y=H+5;p.x=Math.random()*W}g.beginPath();g.arc(p.x,p.y,p.r*(1+pulse*.6),0,7);g.fill()});
+    P=P.filter(function(p){return p.l>0});
+    P.forEach(function(p){p.x+=p.vx;p.y+=p.vy;p.vy+=.25;p.vx*=.99;p.l-=.011;g.globalAlpha=Math.max(0,p.l);g.fillStyle=p.c;g.beginPath();g.arc(p.x,p.y,p.r,0,7);g.fill()});
+    g.globalAlpha=1;pulse*=.9;requestAnimationFrame(loop);
+  }
+  function cnt(el,v){var t0=performance.now()+350,dec=v%1?1:0;(function f(now){var p=Math.min(1,Math.max(0,(now-t0)/1400)),e=1-Math.pow(1-p,3);el.textContent=(v*e).toLocaleString(undefined,{minimumFractionDigits:dec,maximumFractionDigits:dec});if(p<1&&alive)requestAnimationFrame(f)})(performance.now())}
+  function show(i){
+    clearTimeout(tm);cur=i;var s=slides[i],x=[20,80,50,12,88][i%5],y=[0,100,25,90,10][i%5],h;
+    ov.style.background='radial-gradient(900px 650px at '+x+'% '+y+'%,'+T.a+'77,transparent 60%),radial-gradient(900px 700px at '+(100-x)+'% '+(100-y)+'%,'+T.b+'55,transparent 60%),'+T.bg1;
+    bars.forEach(function(b,k){b.className=k<i?'d':k===i?'a':'';b.firstChild.style.animationDuration=DUR+'ms'});
+    if(s.t==='stat')h='<p class="wk">'+esc(s.top)+'</p><div class="wn"><span class="wg" id="wcv">0</span>'+(s.suffix?'<small>'+esc(s.suffix)+'</small>':'')+'</div><p class="wsub">'+esc(s.sub)+'</p>';
+    else if(s.t==='list')h='<p class="wk">'+esc(s.top)+'</p><ol class="wl">'+s.items.map(function(it,k){return '<li style="animation-delay:'+(.5+k*.2)+'s"><span>'+(k+1)+'</span><b>'+esc(it[0])+'</b><em>'+esc(it[1])+'</em></li>'}).join('')+'</ol>';
+    else if(s.t==='outro')h='<p class="wk">'+esc(s.top||'')+'</p><h1 class="wh"><span class="wg">'+esc(s.title)+'</span></h1><p class="wsub">'+esc(s.sub||'')+'</p><div class="row" style="justify-content:center"><button class="btn p" id="wrp">Replay</button><button class="btn" id="wcl">Close</button></div>';
+    else h='<p class="wk">'+esc(s.top||'')+'</p><h1 class="wh"><span class="wg">'+esc(s.title)+'</span></h1><p class="wsub">'+esc(s.sub||'')+'</p>';
+    st.innerHTML='<div class="ws">'+h+'</div>';
+    if(s.t==='stat')cnt(st.querySelector('#wcv'),+s.n||0);
+    burst(i===0||s.t==='outro'?140:70);
+    var rp=st.querySelector('#wrp');if(rp){rp.onclick=function(){show(0)};st.querySelector('#wcl').onclick=close}
+    if(s.t!=='outro'&&i<slides.length-1)tm=setTimeout(function(){show(cur+1)},DUR);
+  }
+  function go(i){if(i<0)i=0;if(i>=slides.length)return;show(i)}
+  function kd(e){if(e.key==='Escape')close();else if(e.key==='ArrowRight'||e.key===' ')go(cur+1);else if(e.key==='ArrowLeft')go(cur-1)}
+  function close(){if(!alive)return;alive=false;clearTimeout(tm);m.stop();ov.remove();document.body.style.overflow='';document.removeEventListener('keydown',kd);removeEventListener('resize',rs)}
+  m.beat=function(){if(!alive)return;pulse=1;st.animate([{transform:'scale(1.025)'},{transform:'scale(1)'}],{duration:260})};
+  ov.onclick=function(e){if(e.target.closest('button'))return;if(e.clientX<innerWidth*.3)go(cur-1);else go(cur+1)};
+  ov.querySelector('#wx').onclick=close;
+  ov.querySelector('#wm').onclick=function(){muted=!muted;m.mute(muted);this.textContent=muted?'Sound off':'Sound on'};
+  document.addEventListener('keydown',kd);loop();show(0);
+}
+// started inside the click so browsers allow the audio
+document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-wp]');if(!b||b.disabled)return;
+  var m=Music(b.dataset.music||'');m.start();b.disabled=true;
+  fetch(b.dataset.wp).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(sl){b.disabled=false;play(sl,m)}).catch(function(){b.disabled=false;m.stop();alert('Could not load Wrapped. Try again.')});
+});
+})();`;
+const wrapAssets = () => { const t = THEMES[D.theme]; return `<script>window.WT=${JSON.stringify({ a: t.a, b: t.b, bg1: t.bg1, bg2: t.bg2 })};${WRAP_JS}</script>`; };
+const playBtn = (url, label) => `<button class="btn p" data-wp="${url}" data-music="${esc(WMUSIC)}">${label}</button>`;
+
+// slide data
+const shiftMs = G => Object.values(G.shifts).reduce((a, v) => a + v.total + (v.on ? Date.now() - v.on : 0), 0);
+const hrs = ms => Math.round(ms / 36e4) / 10;
+const globalSlides = () => {
+  const gs = Object.values(D.guilds), S = [{ t: 'intro', top: NAME, title: `Wrapped ${WY}`, sub: 'Your year in Lunaly. Turn it up.' }];
+  const add = (top, n, suffix, sub) => n > 0 && S.push({ t: 'stat', top, n, suffix, sub });
+  add('This year Lunaly powered', gs.length, ' servers', 'running ER:LC sessions like pros');
+  add('Staff clocked in for', hrs(gs.reduce((a, g) => a + shiftMs(g), 0)), ' hours', 'of patrols, moderation and chaos');
+  add('Your CAD teams logged', gs.reduce((a, g) => a + (g.records || []).length, 0), ' records', 'warrants, BOLOs, citations and arrests');
+  add('Lunaly+ servers', gs.filter(g => g.plus).length, '', 'leveling up their communities');
+  add('Safe zones drawn on the map', gs.reduce((a, g) => a + (g.zones || []).length, 0), '', 'keeping every city in check');
+  S.push({ t: 'outro', title: "That's a wrap", sub: `Thank you for a great ${WY}. See you in ${WY + 1}.` });
+  return S;
+};
+const serverSlides = (G, name) => {
+  const top = Object.values(G.shifts).map(v => [v.name || 'Staff', v.total + (v.on ? Date.now() - v.on : 0)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const types = {}; G.records.forEach(r => { types[r.type] = (types[r.type] || 0) + 1; });
+  const tt = Object.entries(types).sort((a, b) => b[1] - a[1]);
+  const S = [{ t: 'intro', top: name, title: `Wrapped ${WY}`, sub: 'Your server, your year.' }];
+  const add = (top, n, suffix, sub) => n > 0 && S.push({ t: 'stat', top, n, suffix, sub });
+  add('Your staff clocked in for', hrs(shiftMs(G)), ' hours', `across ${Object.keys(G.shifts).length} staff members`);
+  if (top.length) S.push({ t: 'list', top: 'Your top staff', items: top.map(([n, ms]) => [n, dur(ms)]) });
+  add('Your CAD logged', G.records.length, ' records', tt[0] ? `Most common: ${tt[0][0]} (${tt[0][1]})` : '');
+  if (tt.length > 1) S.push({ t: 'list', top: 'Your CAD breakdown', items: tt.slice(0, 5).map(([k, v]) => [k, v + ' records']) });
+  add('You protected your city with', G.zones.length, ' safe zones', 'drawn right on the live map');
+  add('Lunaly+ reminders set up', G.reminders.length, '', 'so nobody could say they did not know');
+  add('Actions logged in the dashboard', G.activity.length, '', 'recent mod and admin activity');
+  if (S.length === 1) S.push({ t: 'intro', top: 'Your story starts now', title: 'Just getting going', sub: 'Use /shift, the CAD and safe zones, then come back next year.' });
+  S.push({ t: 'outro', title: "That's a wrap", sub: `Thanks for running ${name} with ${NAME} in ${WY}.` });
+  return S;
+};
+
+app.get('/api/wrapped', (q, s) => s.set('Cache-Control', 'no-store').json(WS()));
+app.get('/api/wrapped/global', (q, s) => WS().s === 'live' ? s.json(globalSlides()) : s.sendStatus(403));
+app.get('/g/:id/api/wrapped', who, mine, (q, s) => { const G = gd(q.g.id); return WS().s === 'live' && wOk(G) ? s.json(serverSlides(G, q.g.name)) : s.sendStatus(403); });
+
+app.get('/wrapped', (q, s) => {
+  const u = S.get(cookie(q).sid), w = WS();
+  if (w.s !== 'live') return s.send(page(`<div class="hero" style="padding-bottom:20px"><h1>Wrapped ${WY}</h1><p class="mut" style="font-size:20px">Your year in Lunaly is almost here.</p></div>${cdHtml()}`, u));
+  const list = u ? `<div class="grid">${u.guilds.map(g => {
+    const G = gd(g.id), un = wOk(G);
+    return `<div class="glass card rv hov"><div style="display:flex;justify-content:space-between"><span class="mut">${g.owner ? 'Owner' : 'Manager'}</span>${un ? '<span class="tag">UNLOCKED</span>' : ''}</div><h3>${esc(g.name)}</h3>
+<div class="row">${un ? playBtn(`/g/${g.id}/api/wrapped`, 'Play Wrapped') : `<a class="btn p" href="/g/${g.id}/wrapped">Unlock ${WLABEL}</a>`}</div></div>`;
+  }).join('') || '<div class="glass card"><p class="mut">You do not manage any servers.</p></div>'}</div>` : '<div class="glass card"><p class="mut">Log in to watch the Wrapped for your own server.</p><div class="row"><a class="btn p" href="/login">Login</a></div></div>';
+  s.send(page(`${wrapAssets()}<div class="hero"><h1>Wrapped ${WY}</h1><p class="mut" style="font-size:20px">It is out. Turn your sound on.</p><div class="row" style="justify-content:center">${playBtn('/api/wrapped/global', 'Watch Lunaly Wrapped')}</div></div>
+<h2 class="sec">Your server's Wrapped</h2>${list}`, u));
+});
+
+app.get('/g/:id/wrapped', who, mine, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id, live = WS().s === 'live', un = wOk(G);
+  const card = un
+    ? `<div class="glass card"><span class="tag">UNLOCKED</span><h3>Your server's Wrapped</h3><p class="mut">${live ? 'It is out. Turn your sound on and press play.' : 'It becomes playable here the moment it releases.'}</p>${live ? `<div class="row">${playBtn(`/g/${id}/api/wrapped`, 'Play Wrapped')}</div>` : ''}</div>`
+    : `<div class="glass card"><h3>Unlock Wrapped ${WY}</h3><div class="num">${WLABEL}</div><p class="mut">One-time payment for ${esc(q.g.name)}.</p><ul class="ck"><li>Animated year in review of your server</li><li>Staff hours, top staff, CAD stats and more</li><li>Full screen story with music</li><li>Free with Lunaly+</li></ul><form method="post" action="/g/${id}/wrapped/buy"><button class="btn p">Unlock for ${WLABEL}</button></form></div>`;
+  s.send(sub(q, `Wrapped ${WY}`, `${flash(q)}${live ? '' : cdHtml() + '<br>'}${live && un ? wrapAssets() : ''}${card}`));
+});
+
+// payments: one-time Stripe checkout (demo checkout when STRIPE_KEY is empty). Lunaly+ servers get it free.
+app.post('/g/:id/wrapped/buy', who, mine, async (q, s) => {
+  const id = q.g.id;
+  if (wOk(gd(id))) return s.redirect(`/g/${id}/wrapped`);
+  if (!E.STRIPE_KEY) return s.redirect(`/g/${id}/wrapped/checkout`);
+  try {
+    const r = await stripe('/checkout/sessions', {
+      mode: 'payment', 'line_items[0][quantity]': 1, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][unit_amount]': WP,
+      'line_items[0][price_data][product_data][name]': `Lunaly Wrapped ${WY} (${q.g.name})`,
+      success_url: `${BASE}/g/${id}/wrapped?ok=${encodeURIComponent('Payment received. It can take a few seconds to unlock, refresh if needed.')}`, cancel_url: `${BASE}/g/${id}/wrapped`,
+      'metadata[guild]': id, 'metadata[kind]': 'wrapped',
+    });
+    r.url ? s.redirect(r.url) : s.status(500).send('Stripe error: ' + esc(r.error?.message));
+  } catch (e) { s.status(500).send('Stripe error: ' + esc(e.message)); }
+});
+app.get('/g/:id/wrapped/checkout', who, mine, (q, s) => {
+  const id = q.g.id;
+  if (wOk(gd(id))) return s.redirect(`/g/${id}/wrapped`);
+  s.send(page(`<h1>Wrapped Checkout</h1>
+<div class="glass card rv hov"><h3>Order summary</h3><table><tr><td>Lunaly Wrapped ${WY} for ${esc(q.g.name)}</td><td style="text-align:right">${WLABEL} one-time</td></tr></table>
+<form method="post" action="/g/${id}/wrapped/checkout"><h3>Payment method</h3>
+<select name="method"><option>Credit / Debit card</option><option>PayPal</option><option>Apple Pay</option><option>Google Pay</option></select>
+<label class="mut"><input type="checkbox" required style="width:auto"> I agree to the Terms.</label>
+<div class="row"><button class="btn p">Pay ${WLABEL}</button><a class="btn" href="/g/${id}/wrapped">Cancel</a></div></form>
+<p class="mut">Demo mode: no real payment is taken yet.</p></div>`, q.u));
+});
+app.post('/g/:id/wrapped/checkout', who, mine, (q, s) => { if (!E.STRIPE_KEY) { gd(q.g.id).wrapped = true; save(); } s.redirect(`/g/${q.g.id}/wrapped`); });
 
 if (E.ERLC_GLOBAL_KEY) console.log('Note: ERLC_GLOBAL_KEY is set and sent with every ER:LC request. Remove it if you get 403 errors.');
 app.listen(E.PORT || 3000, () => console.log('Dashboard on ' + BASE));
