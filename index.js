@@ -1,0 +1,543 @@
+// Lunaly - ER:LC bot + Lunaly+ + Theme bot + Dashboard, all in one file.
+// Needs Node 20.12+ and: npm i discord.js@latest express
+try { process.loadEnvFile('.env'); } catch {}
+const fs = require('fs'), crypto = require('crypto'), express = require('express');
+const {
+  Client, GatewayIntentBits, MessageFlags: MF, ContainerBuilder, TextDisplayBuilder, SeparatorBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, SlashCommandBuilder, PermissionFlagsBits: P,
+} = require('discord.js');
+const E = process.env, BASE = (E.BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+const LOGO = E.LOGO_URL || '', NAME = E.SITE_NAME || 'Lunaly';
+const SUPPORT = E.SUPPORT_URL || '';
+const REDIRECT = E.REDIRECT_URI || BASE + '/callback';
+const ids = {}, clients = {}; // filled when bots log in
+
+/* ------------- storage (data.json) ------------- */
+let D = { theme: 'christmas', guilds: {} };
+try { D = JSON.parse(fs.readFileSync('data.json')); } catch {}
+const save = () => fs.writeFileSync('data.json', JSON.stringify(D, null, 1));
+const gd = id => {
+  const g = (D.guilds[id] ??= { key: '', plus: false, msg: '', shifts: {}, records: [] });
+  g.zones ??= []; g.reminders ??= []; g.activity ??= []; g.alertCh ??= '';
+  return g;
+};
+
+/* ------------- themes (changed by the Theme bot) ------------- */
+const THEMES = {
+  christmas: { n: 'Christmas', a: '#ff4d5e', b: '#2ee6a6', bg1: '#4a0a18', bg2: '#05382a', snow: 1 },
+  frost: { n: 'Frost', a: '#7cc4ff', b: '#c9b6ff', bg1: '#0d2347', bg2: '#16345c', snow: 1 },
+  gold: { n: 'Golden Eve', a: '#ffcf5c', b: '#ff7a59', bg1: '#3d2706', bg2: '#2a0d0d', snow: 1 },
+  midnight: { n: 'Midnight', a: '#8b7bff', b: '#43e0ff', bg1: '#140f33', bg2: '#0a1a2e', snow: 0 },
+};
+
+/* ------------- Components V2 helpers ------------- */
+const accent = () => parseInt(THEMES[D.theme].a.slice(1), 16);
+const link = (l, u) => new ButtonBuilder().setLabel(l).setStyle(ButtonStyle.Link).setURL(u);
+const ui = (title, body, btns) => {
+  const c = new ContainerBuilder().setAccentColor(accent())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}`));
+  if (body) c.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(new TextDisplayBuilder().setContent(String(body).slice(0, 3500)));
+  if (btns) c.addActionRowComponents(new ActionRowBuilder().addComponents(btns));
+  return { flags: MF.IsComponentsV2, components: [c] };
+};
+const eph = m => ({ ...m, flags: m.flags | MF.Ephemeral });
+const voteBtn = () => new ButtonBuilder().setCustomId('vote').setLabel('Vote').setStyle(ButtonStyle.Success);
+const invite = id => `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=3072`;
+
+/* ------------- ER:LC API ------------- */
+const ERR = { 2000: 'No server key was sent.', 2001: 'The server key is formatted wrong.', 2002: 'Invalid or expired server key. Copy a fresh Server Key from your ER:LC private server settings and save it again.', 2003: 'Invalid global API key. Remove or fix ERLC_GLOBAL_KEY in your .env.', 2004: 'This server key has been banned by PRC.', 9998: 'ER:LC says this resource is restricted for your server or key. Get a fresh Server Key from your private server settings and make sure the server has API access.', 3002: 'Your ER:LC server is offline (start the private server first).', 4001: 'Rate limited by ER:LC. Try again in a few seconds.' };
+const apiFail = async r => {
+  const t = await r.text().catch(() => ''); let c; try { c = JSON.parse(t).code; } catch {}
+  if (ERR[c]) return Error(ERR[c]);
+  const body = t.replace(/\s+/g, ' ').slice(0, 140) || 'empty';
+  if (r.status === 403) return Error(`ER:LC rejected the request (403). Global key header: ${E.ERLC_GLOBAL_KEY ? 'SENT (remove ERLC_GLOBAL_KEY from .env)' : 'not sent'}. ER:LC said: ${body}. Re-copy your Server Key from https://erlc.link/sk and save it again.`);
+  return Error(`ER:LC API ${r.status}${c ? ' (code ' + c + ')' : ''}: ${body}`);
+};
+const erlc = async (g, path, body) => {
+  const k = gd(g).key;
+  if (!k) throw Error('No ER:LC server key linked. Use `/setup` or the dashboard.');
+  const h = { 'server-key': k };
+  if (E.ERLC_GLOBAL_KEY) h.Authorization = E.ERLC_GLOBAL_KEY;
+  let url = 'https://api.erlc.gg/v2/server', opt = { headers: h }, pick = null;
+  const m = /^\/(join|kill|command)s?logs$/.exec(path);
+  if (path === '/command') { url += '/command'; opt = { method: 'POST', headers: { ...h, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }; }
+  else if (path === '/players') { url += '?Players=true'; pick = 'Players'; }
+  else if (m) { pick = { join: 'JoinLogs', kill: 'KillLogs', command: 'CommandLogs' }[m[1]]; url += '?' + pick + '=true'; }
+  const r = await fetch(url, opt);
+  if (!r.ok) throw await apiFail(r);
+  const j = await r.json().catch(() => ({}));
+  return pick ? (j[pick] || []) : j;
+};
+const nm = s => String(s).split(':')[0];
+const dur = ms => `${Math.floor(ms / 36e5)}h ${Math.floor(ms % 36e5 / 6e4)}m`;
+
+/* ------------- slash commands ------------- */
+const mk = (n, d, f) => { const c = new SlashCommandBuilder().setName(n).setDescription(d); f && f(c); return c; };
+const choice = (o, name, ...c) => o.setName(name).setDescription(name).setRequired(true).addChoices(...c.map(x => ({ name: x, value: x.toLowerCase() })));
+const CMDS = [
+  mk('setup', 'Link your ER:LC server key', c => c.addStringOption(o => o.setName('key').setDescription('ER:LC server key').setRequired(true)).setDefaultMemberPermissions(P.ManageGuild)),
+  mk('server', 'Show ER:LC server info'),
+  mk('players', 'List players in game'),
+  mk('command', 'Run an in-game command', c => c.addStringOption(o => o.setName('cmd').setDescription('e.g. :h Hello').setRequired(true)).setDefaultMemberPermissions(P.ManageGuild)),
+  mk('logs', 'Recent server logs', c => c.addStringOption(o => choice(o, 'type', 'Joins', 'Kills', 'Commands'))),
+  mk('session', 'Run a session', c => c.addStringOption(o => choice(o, 'action', 'Start', 'Vote', 'End')).setDefaultMemberPermissions(P.ManageGuild)),
+  mk('shift', 'Clock in / out', c => c.addStringOption(o => choice(o, 'action', 'Start', 'End', 'Stats'))),
+  mk('premium', 'Get Lunaly+ ($7.99/mo)'),
+  mk('cad', 'Lunaly+: open your CAD'),
+  mk('sessionmsg', 'Lunaly+: custom session message', c => c.addStringOption(o => o.setName('text').setDescription('Use {code} {players} {max}').setRequired(true)).setDefaultMemberPermissions(P.ManageGuild)),
+];
+const votes = new Map();
+
+const run = async (i, plusBot) => {
+  if (i.isButton() && i.customId === 'vote') {
+    const v = votes.get(i.message.id) ?? new Set(); v.add(i.user.id); votes.set(i.message.id, v);
+    return i.update(ui('Session Vote', `Votes: **${v.size}**`, [voteBtn()]));
+  }
+  if (!i.isChatInputCommand()) return;
+  if (!i.guildId) return i.reply(eph(ui('Servers only', 'Use me inside a server.')));
+  const g = i.guildId, G = gd(g), n = i.commandName;
+  const gate = n === 'cad' || n === 'sessionmsg' || (plusBot && n !== 'premium');
+  if (gate && !G.plus) return i.reply(eph(ui('Lunaly+ only', 'Unlock the CAD, custom session messages and more for **$7.99/mo**.', [link('Upgrade', `${BASE}/g/${g}`)])));
+  try {
+    if (n === 'setup') { G.key = i.options.getString('key').trim().replace(/^["']|["']$/g, ''); save(); return i.reply(eph(ui('Linked', 'Server key saved.'))); }
+    if (n === 'premium') return i.reply(eph(ui('Lunaly+', G.plus ? 'You already have **Lunaly+**' : 'CAD, custom session messages & more - **$7.99/mo**.', [link(G.plus ? 'Dashboard' : 'Upgrade', `${BASE}/g/${g}`)])));
+    if (n === 'cad') return i.reply(ui('Lunaly CAD', 'Warrants, BOLOs, citations & arrests.', [link('Open CAD', `${BASE}/g/${g}/cad`)]));
+    if (n === 'sessionmsg') { G.msg = i.options.getString('text'); save(); return i.reply(eph(ui('Saved', G.msg))); }
+    if (n === 'shift') {
+      const a = i.options.getString('action'), s = (G.shifts[i.user.id] ??= { on: 0, total: 0 });
+      s.name = i.user.username;
+      if (a === 'start') { if (s.on) return i.reply(eph(ui('Already clocked in'))); s.on = Date.now(); save(); return i.reply(ui('Shift started', `<@${i.user.id}> clocked in.`)); }
+      if (a === 'end') { if (!s.on) return i.reply(eph(ui('Not clocked in'))); const d = Date.now() - s.on; s.total += d; s.on = 0; save(); return i.reply(ui('Shift ended', `Shift: **${dur(d)}**\nTotal: **${dur(s.total)}**`)); }
+      return i.reply(eph(ui('Your shifts', `Total: **${dur(s.total)}**\nStatus: ${s.on ? 'On shift' : 'Off shift'}`)));
+    }
+    if (n === 'session' && i.options.getString('action') === 'vote') {
+      await i.reply(ui('Session Vote', 'Votes: **0**', [voteBtn()])); return;
+    }
+    if (n === 'session' && i.options.getString('action') === 'end') { await erlc(g, '/command', { command: ':m Session has ended. Thanks for playing!' }).catch(() => {}); return i.reply(ui('Session Ended', 'Thanks for joining!')); }
+    await i.deferReply({ flags: n === 'command' ? MF.Ephemeral : 0 });
+    if (n === 'server') {
+      const s = await erlc(g, '');
+      return i.editReply(ui('' + s.Name, `**Players:** ${s.CurrentPlayers}/${s.MaxPlayers}\n**Join code:** \`${s.JoinKey}\`\n**Team balance:** ${s.TeamBalance ? 'On' : 'Off'}`));
+    }
+    if (n === 'players') {
+      const p = await erlc(g, '/players');
+      return i.editReply(ui(`Players (${p.length})`, p.map(x => `- **${nm(x.Player)}** - ${x.Team}${x.Callsign ? ` (${x.Callsign})` : ''}`).join('\n') || 'Nobody is in game.'));
+    }
+    if (n === 'command') { await erlc(g, '/command', { command: i.options.getString('cmd') }); return i.editReply(ui('Sent', `\`${i.options.getString('cmd')}\``)); }
+    if (n === 'logs') {
+      const t = i.options.getString('type'), l = await erlc(g, `/${t}logs`);
+      const f = x => x.Killer ? `${nm(x.Killer)} -> ${nm(x.Killed)}` : x.Command ? `${nm(x.Player)}: \`${x.Command}\`` : `${nm(x.Player)} ${x.Join ? 'joined' : 'left'}`;
+      return i.editReply(ui(`${t} logs`, l.slice(0, 12).map(f).join('\n') || 'No logs.'));
+    }
+    if (n === 'session') { // start
+      const s = await erlc(g, '');
+      const tpl = (G.plus && G.msg) || 'Peacetime is open! Join with code **{code}** - {players}/{max} online.';
+      return i.editReply(ui('Session Started', tpl.replaceAll('{code}', s.JoinKey).replaceAll('{players}', s.CurrentPlayers).replaceAll('{max}', s.MaxPlayers)));
+    }
+  } catch (e) {
+    const m = ui('Error', e.message);
+    return i.deferred || i.replied ? i.editReply(m) : i.reply(eph(m));
+  }
+};
+
+/* ------------- three bots, one process ------------- */
+const boot = (key, token, cmds, handler, status) => {
+  if (!token) return console.log(`[skip] ${key}: no token in .env`);
+  const c = new Client({ intents: [GatewayIntentBits.Guilds] });
+  clients[key] = c;
+  c.once('clientReady', async () => { ids[key] = c.user.id; await c.application.commands.set(cmds.map(x => x.toJSON())); c.user.setActivity(status); console.log(`${key} online as ${c.user.tag}`); });
+  c.on('interactionCreate', handler);
+  c.login(token);
+};
+boot('base', E.LUNALY_TOKEN, CMDS, i => run(i, false), '/server ? Lunaly');
+boot('plus', E.LUNALY_PLUS_TOKEN, CMDS, i => run(i, true), 'Lunaly+');
+boot('theme', E.THEME_TOKEN, [mk('theme', 'Change the Lunaly website theme', c =>
+  c.addStringOption(o => o.setName('name').setDescription('Theme').setRequired(true).addChoices(...Object.entries(THEMES).map(([v, t]) => ({ name: t.n, value: v })))))],
+  async i => {
+    if (!i.isChatInputCommand()) return;
+    if (i.user.id !== E.OWNER_ID) return i.reply(eph(ui('Owner only')));
+    D.theme = i.options.getString('name'); save();
+    i.reply(ui('Theme updated', `Website is now **${THEMES[D.theme].n}**.`, [link('View site', BASE)]));
+  }, 'Themes');
+
+/* ------------- website ------------- */
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const page = (body, u) => {
+  const t = THEMES[D.theme];
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(NAME)}</title>${LOGO ? `<link rel="icon" href="${esc(LOGO)}">` : ''}<style>
+:root{--a:${t.a};--b:${t.b}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;color:#fff;font:16px/1.5 -apple-system,"SF Pro Display",Inter,system-ui,sans-serif;
+background:radial-gradient(900px 600px at 10% 0,${t.bg1},transparent 60%),radial-gradient(900px 700px at 95% 100%,${t.bg2},transparent 60%),#06070a;background-attachment:fixed}
+body:before,body:after{content:"";position:fixed;width:420px;height:420px;border-radius:50%;filter:blur(90px);opacity:.35;z-index:-1}
+body:before{background:var(--a);top:-120px;right:8%}body:after{background:var(--b);bottom:-140px;left:6%}
+#s{position:fixed;inset:0;pointer-events:none;z-index:5}
+.glass{position:relative;overflow:hidden;background:linear-gradient(135deg,rgba(255,255,255,.16),rgba(255,255,255,.04));backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);border:1px solid rgba(255,255,255,.18);border-radius:26px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -1px 0 rgba(255,255,255,.05),0 20px 50px rgba(0,0,0,.35)}
+.glass:before{content:"";position:absolute;inset:0;background:linear-gradient(120deg,rgba(255,255,255,.18),transparent 35%);pointer-events:none}
+nav{position:sticky;top:14px;margin:14px auto;max-width:1000px;display:flex;align-items:center;gap:14px;padding:10px 20px;border-radius:999px;z-index:9}
+nav b{font-size:20px;margin-right:auto}a{color:inherit;text-decoration:none}
+main{max-width:1000px;margin:30px auto;padding:0 18px}
+.btn{display:inline-block;padding:9px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;cursor:pointer;font:600 14px inherit;backdrop-filter:blur(10px)}
+.btn:hover{background:rgba(255,255,255,.2)}.p{background:linear-gradient(135deg,var(--a),var(--b));border:0;color:#08110d}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px}.card{padding:22px}
+.card h3{margin:8px 0 4px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.tag{font-size:12px;padding:2px 10px;border-radius:99px;background:linear-gradient(135deg,var(--a),var(--b));color:#08110d;font-weight:700}
+.hero{text-align:center;padding:70px 20px}.hero h1{font-size:64px;margin:0;background:linear-gradient(135deg,#fff,var(--a),var(--b));-webkit-background-clip:text;color:transparent}
+input,textarea,select{width:100%;padding:12px 14px;margin:8px 0;border-radius:16px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.25);color:#fff;font:inherit}
+td,th{padding:8px;text-align:left;border-bottom:1px solid rgba(255,255,255,.1)}table{width:100%;border-collapse:collapse}.mut{opacity:.7}.logo{width:32px;height:32px;border-radius:10px;object-fit:cover}.logo.big{width:110px;height:110px;border-radius:28px;display:block;margin:0 auto 18px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+
+html{scroll-behavior:smooth}
+body:before{animation:fl 14s ease-in-out infinite}body:after{animation:fl 18s ease-in-out infinite reverse}
+@keyframes fl{50%{transform:translate(50px,30px) scale(1.15)}}
+nav{animation:dn .7s cubic-bezier(.2,.8,.2,1)}@keyframes dn{from{transform:translateY(-40px);opacity:0}}
+nav a:not(.btn){position:relative;opacity:.8;transition:opacity .2s}nav a:not(.btn):hover{opacity:1}
+nav a:not(.btn):after{content:"";position:absolute;left:0;bottom:-4px;height:2px;width:0;border-radius:2px;background:linear-gradient(90deg,var(--a),var(--b));transition:width .3s}
+nav a:not(.btn):hover:after{width:100%}
+main{animation:fi .7s ease}@keyframes fi{from{opacity:0;transform:translateY(14px)}}
+.btn{position:relative;overflow:hidden;transition:transform .25s cubic-bezier(.2,.8,.2,1),box-shadow .25s,background .25s}
+.btn:hover{transform:translateY(-3px);box-shadow:0 10px 26px rgba(0,0,0,.4)}.btn:active{transform:scale(.94);box-shadow:none}
+.btn:after{content:"";position:absolute;top:0;left:-120%;width:60%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-20deg);transition:left .6s}
+.btn:hover:after{left:140%}
+.rip{position:absolute;border-radius:50%;background:rgba(255,255,255,.55);transform:scale(0);animation:rip .6s ease-out;pointer-events:none}@keyframes rip{to{transform:scale(4);opacity:0}}
+.rv{opacity:0;transform:translateY(26px)}.rv.in{opacity:1;transform:none}
+.glass.rv{transition:opacity .7s ease,transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .35s,border-color .35s}
+.hov:hover,.rv.in.hov:hover{transform:translateY(-7px);border-color:rgba(255,255,255,.4);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 26px 60px rgba(0,0,0,.45),0 0 40px -10px var(--a)}
+.hero h1{background:linear-gradient(90deg,#fff,var(--a),var(--b),#fff);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 6s linear infinite}
+@keyframes sh{to{background-position:200% center}}
+.logo.big{animation:bob 4s ease-in-out infinite}@keyframes bob{50%{transform:translateY(-9px)}}
+.tag{animation:pl 2.4s ease-in-out infinite}@keyframes pl{50%{box-shadow:0 0 16px var(--a)}}
+input:focus,textarea:focus,select:focus{outline:0;border-color:var(--a);box-shadow:0 0 0 4px rgba(255,255,255,.09)}
+input,textarea,select{transition:border-color .2s,box-shadow .2s}
+.sec{text-align:center;font-size:34px;margin:80px 0 26px;scroll-margin-top:90px}
+.stats{text-align:center}.num{font-size:44px;font-weight:800;background:linear-gradient(135deg,var(--a),var(--b));-webkit-background-clip:text;background-clip:text;color:transparent}
+.ico{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-weight:800;font-size:20px;color:#08110d;background:linear-gradient(135deg,var(--a),var(--b));transition:transform .4s}
+.hov:hover .ico{transform:rotate(-10deg) scale(1.12)}
+ul.ck{list-style:none;padding:0;margin:14px 0 0}ul.ck li{padding:5px 0}ul.ck li:before{content:"+";color:var(--b);font-weight:800;margin-right:10px}
+.faq{display:grid;gap:12px}details{padding:16px 22px;cursor:pointer}summary{font-weight:600;list-style:none}summary::-webkit-details-marker{display:none}
+summary:after{content:"+";float:right;transition:transform .3s}details[open] summary:after{transform:rotate(45deg)}details[open] summary{color:var(--a)}
+details p{animation:fi .4s ease;margin:12px 0 0}
+footer{max-width:1000px;margin:70px auto 36px;padding:0 18px;text-align:center}footer .row{justify-content:center}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
+canvas#map{display:block;width:100%;border-radius:16px;background:rgba(0,0,0,.28)}
+</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
+<nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
+<main>${body}</main>
+<footer><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Invite Lunaly</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Discord server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div>
+<p class="mut" style="margin-top:20px">${esc(NAME)} is not affiliated with Roblox or Emergency Response: Liberty County.</p></footer>
+<script>const c=document.getElementById('s');if(c){const x=c.getContext('2d');let W,H;const r=()=>{W=c.width=innerWidth;H=c.height=innerHeight};r();onresize=r;
+const f=Array.from({length:90},()=>({x:Math.random()*innerWidth,y:Math.random()*innerHeight,r:Math.random()*2.5+.8,v:Math.random()+.4}));
+(function d(){x.clearRect(0,0,W,H);x.fillStyle='rgba(255,255,255,.8)';f.forEach(p=>{p.y+=p.v;p.x+=Math.sin(p.y/40)*.4;if(p.y>H){p.y=-5;p.x=Math.random()*W}x.beginPath();x.arc(p.x,p.y,p.r,0,7);x.fill()});requestAnimationFrame(d)})()}</script><script>
+document.addEventListener('click',function(e){var b=e.target.closest('.btn');if(!b)return;var r=b.getBoundingClientRect(),d=Math.max(r.width,r.height),x=document.createElement('span');x.className='rip';x.style.cssText='width:'+d+'px;height:'+d+'px;left:'+(e.clientX-r.left-d/2)+'px;top:'+(e.clientY-r.top-d/2)+'px';b.appendChild(x);setTimeout(function(){x.remove()},600)});
+var els=document.querySelectorAll('.rv');
+if(!('IntersectionObserver' in window)){els.forEach(function(e){e.classList.add('in')})}else{var o=new IntersectionObserver(function(en){en.forEach(function(x){if(x.isIntersecting){x.target.classList.add('in');o.unobserve(x.target);setTimeout(function(){x.target.style.transitionDelay=''},1000)}})},{threshold:.12});els.forEach(function(e,i){e.style.transitionDelay=(i%6)*80+'ms';o.observe(e)})}
+document.querySelectorAll('[data-count]').forEach(function(el){var t=+el.dataset.count,i=0;(function f(){i+=Math.max(1,Math.ceil(t/40));if(i>t)i=t;el.textContent=i;if(i<t)requestAnimationFrame(f)})()});
+</script></body></html>`;
+};
+
+const S = new Map(), app = express();
+const cookie = q => Object.fromEntries((q.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('=')));
+const who = (q, s, nx) => { q.u = S.get(cookie(q).sid); q.u ? nx() : s.redirect('/login'); };
+const mine = (q, s, nx) => { q.g = q.u.guilds.find(x => x.id === q.params.id); q.g ? nx() : s.sendStatus(403); };
+const stripe = async (p, b) => (await fetch('https://api.stripe.com/v1' + p, { method: 'POST', headers: { Authorization: 'Bearer ' + E.STRIPE_KEY, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(b) })).json();
+
+// Stripe webhook (raw body) - flips Lunaly+ on/off automatically
+app.post('/stripe', express.raw({ type: '*/*' }), (q, s) => {
+  const h = Object.fromEntries((q.headers['stripe-signature'] || '').split(',').map(x => x.split('=')));
+  const ok = h.v1 && crypto.createHmac('sha256', E.STRIPE_WHSEC || '').update(h.t + '.' + q.body).digest('hex') === h.v1;
+  if (!ok) return s.sendStatus(400);
+  const ev = JSON.parse(q.body), g = ev.data.object.metadata?.guild;
+  if (g && ev.type === 'checkout.session.completed') { gd(g).plus = true; save(); }
+  if (g && ev.type === 'customer.subscription.deleted') { gd(g).plus = false; save(); }
+  s.sendStatus(200);
+});
+app.use(express.urlencoded({ extended: false }));
+
+const feat = (i, t, d) => `<div class="glass card rv hov"><div class="ico">${i}</div><h3>${t}</h3><p class="mut">${d}</p></div>`;
+const faq = (q, a) => `<details class="glass rv"><summary>${q}</summary><p class="mut">${a}</p></details>`;
+const stat = (n, l) => `<div class="glass card rv hov"><div class="num" data-count="${n}">0</div><div class="mut">${l}</div></div>`;
+app.get('/', (q, s) => {
+  const u = S.get(cookie(q).sid), gs = Object.values(D.guilds);
+  s.send(page(`
+<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC bot for sessions, shifts and moderation.</p>
+<div class="row" style="justify-content:center"><a class="btn p" href="${ids.base ? invite(ids.base) : '#'}">Add to Discord</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Support server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div></div>
+<div class="grid stats">${stat(gs.length, 'Servers set up')}${stat(gs.filter(g => g.plus).length, 'Lunaly+ servers')}${stat(CMDS.length, 'Slash commands')}</div>
+<h2 class="sec rv" id="features">Everything your sessions need</h2>
+<div class="grid">${feat('S', 'Live server info', 'See players, join code and queue straight from ER:LC with /server and /players.')}${feat('V', 'Session tools', 'Start, vote on and end sessions with clean, modern Discord messages.')}${feat('T', 'Shift tracking', 'Staff clock in and out, and Lunaly keeps their total time.')}${feat('C', 'In-game commands', 'Run ER:LC commands from Discord without opening Roblox.')}${feat('L', 'Server logs', 'Check recent joins, kills and command usage in seconds.')}${feat('D', 'Web dashboard', 'Link your server key and manage everything from any device.')}${feat('M', 'Live player map', 'See where everyone is in your ER:LC server, with postals and streets, updating live.')}${feat('Z', 'Safe zones', 'Draw zones on the map and get Discord alerts when players enter them.')}${feat('R', 'In-game reminders', 'Schedule hints and messages that Lunaly+ sends in game automatically.')}</div>
+<h2 class="sec rv">Get started in 3 steps</h2>
+<div class="grid">${feat('1', 'Invite the bot', 'Add Lunaly to your Discord server with one click.')}${feat('2', 'Link ER:LC', 'Paste your server key with /setup or on the dashboard.')}${feat('3', 'Run your session', 'Use /session, /shift and the rest. You are live.')}</div>
+<h2 class="sec rv" id="pricing">Simple pricing</h2>
+<div class="grid"><div class="glass card rv hov"><h3>Lunaly</h3><div class="num">Free</div><ul class="ck"><li>Server info and players</li><li>Sessions, shifts and logs</li><li>In-game commands</li><li>Web dashboard</li></ul><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Add Lunaly</a></div></div>
+<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Your own Lunaly+ bot</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li><li>More features as they launch</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div></div>
+<h2 class="sec rv" id="faq">Questions</h2>
+<div class="faq">${faq('Where do I find my ER:LC server key?', 'Open your ER:LC private server settings in game and copy the Server Key, then use /setup or paste it on your dashboard.')}${faq('Do I need a second bot for Lunaly+?', 'Yes. After upgrading, your dashboard shows an invite link for the Lunaly+ bot. Add it to the same server.')}${faq('Can I cancel Lunaly+?', 'Yes, any time from your server dashboard.')}${faq('Who can use the dashboard?', 'Anyone with the Manage Server permission in your Discord server.')}${SUPPORT ? faq('I need help.', `Join our <a href="${esc(SUPPORT)}" style="text-decoration:underline">support server</a> and ask.`) : ''}</div>
+`, u));
+});
+
+app.get('/login', (q, s) => s.redirect(`https://discord.com/oauth2/authorize?client_id=${ids.base}&response_type=code&scope=identify%20guilds&redirect_uri=${encodeURIComponent(REDIRECT)}`));
+app.get('/callback', async (q, s) => {
+  try {
+    const t = await (await fetch('https://discord.com/api/oauth2/token', { method: 'POST', body: new URLSearchParams({ client_id: ids.base, client_secret: E.CLIENT_SECRET, grant_type: 'authorization_code', code: q.query.code, redirect_uri: REDIRECT }) })).json();
+    const H = { Authorization: 'Bearer ' + t.access_token };
+    const user = await (await fetch('https://discord.com/api/users/@me', { headers: H })).json();
+    const guilds = (await (await fetch('https://discord.com/api/users/@me/guilds', { headers: H })).json()).filter(g => g.owner || (BigInt(g.permissions) & 0x20n));
+    const sid = crypto.randomBytes(24).toString('hex'); S.set(sid, { user, guilds });
+    s.setHeader('Set-Cookie', `sid=${sid}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax`).redirect('/dash');
+  } catch { s.status(500).send('Login failed'); }
+});
+
+app.get('/dash', who, (q, s) => s.send(page(`<h1>Hello, ${esc(q.u.user.global_name || q.u.user.username)}!</h1><div class="grid">${q.u.guilds.map(g => {
+  const p = gd(g.id).plus;
+  return `<div class="glass card rv hov"><div style="display:flex;justify-content:space-between"><span class="mut">${g.owner ? 'Owner' : 'Manager'}</span>${p ? '<span class="tag">PLUS</span>' : ''}</div><h3>${esc(g.name)}</h3>
+<div class="row"><a class="btn p" href="/g/${g.id}">Dashboard</a>${p ? `<a class="btn" href="/g/${g.id}/cad">CAD</a>` : ''}</div></div>`;
+}).join('')}</div>`, q.u)));
+
+app.get('/g/:id', who, mine, (q, s) => {
+  const G = gd(q.g.id), p = G.plus, id = q.g.id, owner = q.u.user.id === E.OWNER_ID;
+  s.send(page(`<h1>${esc(q.g.name)} ${p ? '<span class="tag">PLUS</span>' : ''}</h1>${flash(q)}${tiles(id, p)}<br>
+<div class="glass card rv hov"><h3>ER:LC server key</h3><form method="post" action="/g/${id}/key"><input name="key" type="password" placeholder="${G.key ? 'Saved: ' + G.key.slice(0, 4) + '...' + G.key.slice(-4) + ' (' + G.key.length + ' chars) - paste to replace' : 'Paste your server key'}"><button class="btn p">Save and test</button></form><form method="post" action="/g/${id}/key/test"><button class="btn">Test connection</button></form></div><br>
+<div class="glass card rv hov"><h3>Custom session message</h3>${p ? `<form method="post" action="/g/${id}/msg"><textarea name="msg" rows="4" placeholder="Peacetime open! Code {code} - {players}/{max}">${esc(G.msg)}</textarea><button class="btn p">Save</button></form>
+<div class="row"><a class="btn" href="/g/${id}/cad">Open CAD</a>${ids.plus ? `<a class="btn" href="${invite(ids.plus)}">Invite Lunaly+ bot</a>` : ''}</div>`
+    : `<p class="mut">Unlock custom session messages, a full CAD and your own Lunaly+ bot.</p><form method="post" action="/g/${id}/buy"><button class="btn p">Get Lunaly+ - $7.99/mo</button></form>`}</div>
+${extraHtml(G, id)}
+${p && !E.STRIPE_KEY ? `<br><form method="post" action="/g/${id}/cancel"><button class="btn">Cancel Plus (demo)</button></form>` : ''}
+${owner ? `<br><form method="post" action="/g/${id}/toggle"><button class="btn">Owner: toggle Plus</button></form>` : ''}`, q.u));
+});
+const testKey = async (q, s) => {
+  try { const j = await erlc(q.g.id, ''); s.redirect(`/g/${q.g.id}?ok=${encodeURIComponent('Connected to ' + j.Name + ' (' + j.CurrentPlayers + '/' + j.MaxPlayers + ' players).')}`); }
+  catch (e) { s.redirect(`/g/${q.g.id}?err=${encodeURIComponent(e.message)}`); }
+};
+app.post('/g/:id/key', who, mine, (q, s) => { if (q.body.key) { gd(q.g.id).key = q.body.key.trim().replace(/^["']|["']$/g, ''); save(); } testKey(q, s); });
+app.post('/g/:id/key/test', who, mine, testKey);
+app.post('/g/:id/msg', who, mine, (q, s) => { if (gd(q.g.id).plus) { gd(q.g.id).msg = q.body.msg.slice(0, 1500); save(); } s.redirect('/g/' + q.g.id); });
+app.post('/g/:id/toggle', who, mine, (q, s) => { if (q.u.user.id === E.OWNER_ID) { gd(q.g.id).plus = !gd(q.g.id).plus; save(); } s.redirect('/g/' + q.g.id); });
+app.post('/g/:id/buy', who, mine, async (q, s) => {
+  if (!E.STRIPE_KEY) return s.redirect(`/g/${q.g.id}/checkout`); // demo mode: no Stripe key set
+  const id = q.g.id, r = await stripe('/checkout/sessions', {
+    mode: 'subscription', 'line_items[0][quantity]': 1, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][unit_amount]': 799,
+    'line_items[0][price_data][recurring][interval]': 'month', 'line_items[0][price_data][product_data][name]': 'Lunaly+ (' + q.g.name + ')',
+    success_url: `${BASE}/g/${id}`, cancel_url: `${BASE}/g/${id}`, 'metadata[guild]': id, 'subscription_data[metadata][guild]': id,
+  });
+  r.url ? s.redirect(r.url) : s.status(500).send('Stripe error: ' + esc(r.error?.message));
+});
+
+// Demo checkout (used only when STRIPE_KEY is empty): no real payment is taken
+app.get('/g/:id/checkout', who, mine, (q, s) => {
+  const id = q.g.id;
+  if (gd(id).plus) return s.redirect('/g/' + id);
+  s.send(page(`<h1>Lunaly+ Checkout</h1>
+<div class="glass card rv hov"><h3>Order summary</h3><table><tr><td>Lunaly+ for ${esc(q.g.name)}</td><td style="text-align:right">$7.99 / month</td></tr></table>
+<form method="post" action="/g/${id}/checkout"><h3>Payment method</h3>
+<select name="method"><option>Credit / Debit card</option><option>PayPal</option><option>Apple Pay</option><option>Google Pay</option></select>
+<label class="mut"><input type="checkbox" required style="width:auto"> I agree to the Terms and the monthly billing.</label>
+<div class="row"><button class="btn p">Pay $7.99</button><a class="btn" href="/g/${id}">Cancel</a></div></form>
+<p class="mut">Demo mode: no real payment is taken yet.</p></div>`, q.u));
+});
+app.post('/g/:id/checkout', who, mine, (q, s) => { if (!E.STRIPE_KEY) { Object.assign(gd(q.g.id), { plus: true, paidAt: Date.now() }); save(); } s.redirect('/g/' + q.g.id); });
+app.post('/g/:id/cancel', who, mine, (q, s) => { if (!E.STRIPE_KEY) { gd(q.g.id).plus = false; save(); } s.redirect('/g/' + q.g.id); });
+
+// CAD (Lunaly+ only)
+const plusOnly = (q, s, nx) => gd(q.params.id).plus ? nx() : s.redirect('/g/' + q.params.id);
+app.get('/g/:id/cad', who, mine, plusOnly, (q, s) => {
+  const R = gd(q.g.id).records, id = q.g.id;
+  s.send(page(`<h1>CAD - ${esc(q.g.name)}</h1>
+<div class="glass card rv hov"><form method="post" action="/g/${id}/cad"><select name="type"><option>Warrant</option><option>BOLO</option><option>Citation</option><option>Arrest</option></select>
+<input name="name" placeholder="Roblox username" required><textarea name="details" rows="3" placeholder="Details"></textarea><button class="btn p">Add record</button></form></div><br>
+<div class="glass card rv hov"><table><tr><th>Type</th><th>Name</th><th>Details</th><th>By</th><th></th></tr>${R.map((r, i) => `<tr><td><span class="tag">${esc(r.type)}</span></td><td>${esc(r.name)}</td><td>${esc(r.details)}</td><td>${esc(r.by)}</td>
+<td><form method="post" action="/g/${id}/cad/del"><input type="hidden" name="i" value="${i}"><button class="btn">Delete</button></form></td></tr>`).join('') || '<tr><td colspan=5 class="mut">No records yet.</td></tr>'}</table></div>`, q.u));
+});
+app.post('/g/:id/cad', who, mine, plusOnly, (q, s) => { gd(q.g.id).records.unshift({ type: q.body.type, name: q.body.name.slice(0, 40), details: (q.body.details || '').slice(0, 500), by: q.u.user.username }); save(); s.redirect(`/g/${q.g.id}/cad`); });
+app.post('/g/:id/cad/del', who, mine, plusOnly, (q, s) => { gd(q.g.id).records.splice(+q.body.i, 1); save(); s.redirect(`/g/${q.g.id}/cad`); });
+
+
+const LIVE_JS = `
+(function(){
+var root=document.getElementById('live'),id=root.dataset.id,cv=document.getElementById('map'),cx=cv.getContext('2d'),tb=document.getElementById('tb'),info=document.getElementById('info');
+var col={Police:'#4da3ff',Sheriff:'#c8a15a',Fire:'#ff6a4d',DOT:'#ffd24d',Civilian:'#ffffff',Jail:'#ff9f40'};
+function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function draw(d){
+  var W=cv.width,H=cv.height;cx.clearRect(0,0,W,H);
+  var P=d.players.filter(function(p){return p.x!==null}),xs=[],zs=[];
+  P.forEach(function(p){xs.push(p.x);zs.push(p.z)});
+  d.zones.forEach(function(z){xs.push(z.x-z.r,z.x+z.r);zs.push(z.z-z.r,z.z+z.r)});
+  if(!xs.length){cx.fillStyle='rgba(255,255,255,.6)';cx.font='16px sans-serif';cx.fillText('No location data yet.',20,30);return}
+  var x0=Math.min.apply(null,xs),x1=Math.max.apply(null,xs),z0=Math.min.apply(null,zs),z1=Math.max.apply(null,zs);
+  var k=Math.min((W-80)/((x1-x0)||1),(H-80)/((z1-z0)||1)),ox=(W-(x1-x0)*k)/2,oy=(H-(z1-z0)*k)/2;
+  function X(x){return ox+(x-x0)*k}function Y(z){return oy+(z-z0)*k}
+  d.zones.forEach(function(z){cx.beginPath();cx.arc(X(z.x),Y(z.z),z.r*k,0,7);cx.fillStyle='rgba(46,230,166,.14)';cx.fill();cx.strokeStyle='rgba(46,230,166,.8)';cx.lineWidth=2;cx.stroke();cx.fillStyle='#2ee6a6';cx.font='12px sans-serif';cx.fillText(z.name,X(z.x)-20,Y(z.z)-z.r*k-6)});
+  P.forEach(function(p){cx.beginPath();cx.arc(X(p.x),Y(p.z),6,0,7);cx.fillStyle=col[p.team]||'#aaa';cx.fill();cx.strokeStyle='rgba(0,0,0,.5)';cx.lineWidth=1.5;cx.stroke();cx.fillStyle='#fff';cx.font='11px sans-serif';cx.fillText(p.name,X(p.x)+9,Y(p.z)+4)});
+}
+function render(d){
+  info.innerHTML='<b>'+esc(d.name||'Server')+'</b> &nbsp; '+d.cur+'/'+d.max+' players &nbsp; Queue: '+d.queue+' &nbsp; Code: <b>'+esc(d.code||'-')+'</b>';
+  tb.innerHTML=d.players.map(function(p){var loc=(p.postal||p.street)?('Postal '+esc(p.postal||'?')+' - '+esc(p.street||'Unknown street')):'Unknown';return '<tr><td>'+esc(p.name)+'</td><td>'+esc(p.team)+'</td><td>'+esc(p.callsign||'-')+'</td><td>'+loc+'</td><td>'+esc(p.zones.join(', ')||'-')+'</td></tr>'}).join('')||'<tr><td colspan="5">Nobody is in game.</td></tr>';
+  draw(d);
+}
+function tick(){fetch('/g/'+id+'/api/live').then(function(r){return r.json()}).then(function(d){if(d.error){info.textContent=d.error;return}render(d)}).catch(function(){info.textContent='Could not reach the server.'})}
+tick();setInterval(tick,8000);
+})();`;
+
+/* ------------- dashboard tools ------------- */
+const rid = () => crypto.randomBytes(3).toString('hex');
+const flash = q => q.query.ok ? `<div class="glass card" style="margin-bottom:16px">${esc(q.query.ok)}</div>` : q.query.err ? `<div class="glass card" style="margin-bottom:16px;border-color:#ff6a6a">${esc(q.query.err)}</div>` : '';
+const go = (s, id, path, k, m) => s.redirect(`/g/${id}/${path}?${k}=${encodeURIComponent(m)}`);
+const act = (G, by, text) => { G.activity.unshift({ t: Date.now(), by, text }); G.activity = G.activity.slice(0, 40); };
+const sub = (q, title, inner) => page(`<div class="row" style="margin:0 0 10px"><a class="btn" href="/g/${q.g.id}">Back</a></div><h1>${title} <span class="mut" style="font-size:18px">${esc(q.g.name)}</span></h1>${inner}`, q.u);
+const when = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const tile = (id, p, href, name, desc, plusOnlyTile) => plusOnlyTile && !p
+  ? `<div class="glass card rv hov" style="opacity:.8"><span class="tag">PLUS</span><h3>${name}</h3><p class="mut">${desc}</p><form method="post" action="/g/${id}/buy"><button class="btn">Unlock</button></form></div>`
+  : `<a class="glass card rv hov" href="/g/${id}/${href}" style="display:block"><h3>${name}</h3><p class="mut">${desc}</p></a>`;
+const tiles = (id, p) => `<div class="grid">${[
+  ['live', 'Live Players', 'See where everyone is in your ER:LC server.'],
+  ['mod', 'Mod Panel', 'Send hints, messages, PMs, kicks and bans.'],
+  ['logs', 'Server Logs', 'Joins, kills and command usage.'],
+  ['shifts', 'Shifts', 'Staff shift time leaderboard.'],
+  ['zones', 'Safe Zones', 'Draw zones and get alerts when players enter.', 1],
+  ['reminders', 'In-game Reminders', 'Automatic hints and messages on a timer.', 1],
+  ['cad', 'CAD', 'Warrants, BOLOs, citations and arrests.', 1],
+].map(t => tile(id, p, t[0], t[1], t[2], t[3])).join('')}</div>`;
+const extraHtml = (G, id) => !G.plus ? '' : `<br><div class="glass card"><h3>Alerts channel</h3><p class="mut">Safe zone alerts are posted here. Turn on Developer Mode in Discord, right click the channel and copy its ID.</p>
+<form method="post" action="/g/${id}/alert"><input name="ch" placeholder="Channel ID" value="${esc(G.alertCh)}"><button class="btn p">Save</button></form></div><br>
+<div class="glass card"><h3>Recent activity</h3>${G.activity.length ? `<table>${G.activity.slice(0, 10).map(a => `<tr><td class="mut">${when(a.t)}</td><td>${esc(a.by)}</td><td>${esc(a.text)}</td></tr>`).join('')}</table>` : '<p class="mut">Nothing yet.</p>'}</div>`;
+app.post('/g/:id/alert', who, mine, plusOnly, (q, s) => { gd(q.g.id).alertCh = String(q.body.ch || '').replace(/\D/g, '').slice(0, 25); save(); s.redirect('/g/' + q.g.id); });
+
+// live data from the ER:LC v2 API (includes player locations)
+const norm = p => { const L = p.Location || {}; return { name: nm(p.Player), team: p.Team || 'Unknown', perm: p.Permission || '', callsign: p.Callsign || '', x: L.LocationX ?? null, z: L.LocationZ ?? null, postal: L.PostalCode || '', street: L.StreetName || '', building: L.BuildingNumber || '' }; };
+const live = async g => {
+  const k = gd(g).key;
+  if (!k) throw Error('No ER:LC server key linked. Add it on the server dashboard.');
+  const h = { 'server-key': k }; if (E.ERLC_GLOBAL_KEY) h.Authorization = E.ERLC_GLOBAL_KEY;
+  const r = await fetch('https://api.erlc.gg/v2/server?Players=true&Queue=true', { headers: h });
+  if (!r.ok) throw await apiFail(r);
+  const j = await r.json();
+  return { name: j.Name, cur: j.CurrentPlayers, max: j.MaxPlayers, code: j.JoinKey, queue: Array.isArray(j.Queue) ? j.Queue.length : 0, players: (j.Players || []).map(norm) };
+};
+const inZ = (p, z) => p.x !== null && Math.hypot(p.x - z.x, p.z - z.z) <= z.r;
+
+app.get('/g/:id/api/live', who, mine, async (q, s) => {
+  try {
+    const G = gd(q.g.id), L = await live(q.g.id), zs = G.plus ? G.zones : [];
+    L.players.forEach(p => p.zones = zs.filter(z => inZ(p, z)).map(z => z.name));
+    s.json({ ...L, zones: zs });
+  } catch (e) { s.status(500).json({ error: e.message }); }
+});
+app.get('/g/:id/live', who, mine, (q, s) => s.send(sub(q, 'Live Players', `<div id="live" data-id="${q.g.id}">
+<div class="glass card" id="info">Loading...</div><br>
+<div class="glass card"><canvas id="map" width="960" height="520"></canvas><p class="mut">Top-down plot of every player. Safe zones (Lunaly+) show as green circles. Updates every 8 seconds.</p></div><br>
+<div class="glass card" style="overflow-x:auto"><table><thead><tr><th>Player</th><th>Team</th><th>Callsign</th><th>Location</th><th>Zone</th></tr></thead><tbody id="tb"></tbody></table></div></div>
+<script>${LIVE_JS}</script>`)));
+
+// mod panel (free)
+const mf = (id, type, title, t, x) => `<form class="glass card" method="post" action="/g/${id}/mod"><h3>${title}</h3><input type="hidden" name="type" value="${type}">${t ? '<input name="target" placeholder="Roblox username" required maxlength="20">' : ''}${x ? `<input name="text" placeholder="${x}" required maxlength="200">` : ''}<button class="btn p">Send</button></form>`;
+app.get('/g/:id/mod', who, mine, (q, s) => { const id = q.g.id; s.send(sub(q, 'Mod Panel', `${flash(q)}<div class="grid">${mf(id, 'h', 'Hint', 0, 'Hint text')}${mf(id, 'm', 'Server message', 0, 'Message text')}${mf(id, 'pm', 'Private message', 1, 'Message')}${mf(id, 'kick', 'Kick', 1)}${mf(id, 'ban', 'Ban', 1)}${mf(id, 'unban', 'Unban', 1)}${mf(id, 'raw', 'Custom command', 0, ':command here')}</div>`)); });
+app.post('/g/:id/mod', who, mine, async (q, s) => {
+  const G = gd(q.g.id), { type, target = '', text = '' } = q.body, t = String(text).replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  try {
+    if (target && !/^[A-Za-z0-9_]{1,20}$/.test(target)) throw Error('Invalid Roblox username.');
+    const C = { h: ':h ' + t, m: ':m ' + t, pm: `:pm ${target} ${t}`, kick: ':kick ' + target, ban: ':ban ' + target, unban: ':unban ' + target, raw: t };
+    const cmd = C[type];
+    if (!cmd || (!t && ['h', 'm', 'pm', 'raw'].includes(type)) || (!target && ['pm', 'kick', 'ban', 'unban'].includes(type))) throw Error('Missing fields.');
+    if (type === 'raw' && !t.startsWith(':')) throw Error('Commands start with ":".');
+    await erlc(q.g.id, '/command', { command: cmd });
+    act(G, q.u.user.username, 'Ran ' + cmd.slice(0, 80)); save();
+    go(s, q.g.id, 'mod', 'ok', 'Sent: ' + cmd);
+  } catch (e) { go(s, q.g.id, 'mod', 'err', e.message); }
+});
+
+// logs (free)
+app.get('/g/:id/logs', who, mine, async (q, s) => {
+  const t = ['join', 'kill', 'command'].includes(q.query.type) ? q.query.type : 'join', id = q.g.id;
+  const line = x => x.Killer ? `${nm(x.Killer)} killed ${nm(x.Killed)}` : x.Command ? `${nm(x.Player)} ran ${x.Command}` : `${nm(x.Player)} ${x.Join ? 'joined' : 'left'}`;
+  let rows;
+  try { rows = (await erlc(id, `/${t}logs`)).slice(0, 60).map(x => `<tr><td class="mut">${when((x.Timestamp || 0) * 1000)}</td><td>${esc(line(x))}</td></tr>`).join('') || '<tr><td>No logs.</td></tr>'; }
+  catch (e) { rows = `<tr><td>${esc(e.message)}</td></tr>`; }
+  s.send(sub(q, 'Server Logs', `<div class="row" style="margin:0 0 16px">${['join', 'kill', 'command'].map(x => `<a class="btn ${x === t ? 'p' : ''}" href="/g/${id}/logs?type=${x}">${x[0].toUpperCase() + x.slice(1)}s</a>`).join('')}</div><div class="glass card" style="overflow-x:auto"><table>${rows}</table></div>`));
+});
+
+// shifts (free)
+app.get('/g/:id/shifts', who, mine, (q, s) => {
+  const id = q.g.id, R = Object.entries(gd(id).shifts).sort((a, b) => b[1].total - a[1].total);
+  s.send(sub(q, 'Shifts', `${flash(q)}<div class="glass card" style="overflow-x:auto"><table><tr><th>#</th><th>Staff</th><th>Total time</th><th>Status</th></tr>${R.map(([u, v], i) => `<tr><td>${i + 1}</td><td>${esc(v.name || u)}</td><td>${dur(v.total + (v.on ? Date.now() - v.on : 0))}</td><td>${v.on ? '<span class="tag">On shift</span>' : '<span class="mut">Off</span>'}</td></tr>`).join('') || '<tr><td colspan=4 class="mut">No shifts yet. Staff use /shift start.</td></tr>'}</table></div>
+<br><form method="post" action="/g/${id}/shifts/reset" class="glass card"><label class="mut"><input type="checkbox" required style="width:auto"> Reset everyone's shift time to zero</label><div class="row"><button class="btn">Reset shifts</button></div></form>`));
+});
+app.post('/g/:id/shifts/reset', who, mine, (q, s) => { const G = gd(q.g.id); for (const v of Object.values(G.shifts)) { v.total = 0; if (v.on) v.on = Date.now(); } act(G, q.u.user.username, 'Reset shifts'); save(); go(s, q.g.id, 'shifts', 'ok', 'Shifts reset.'); });
+
+// safe zones (Lunaly+)
+const ALERT = { never: 'No alerts', any: 'Alert when anyone enters', civ: 'Alert when civilians enter' };
+app.get('/g/:id/zones', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id;
+  s.send(sub(q, 'Safe Zones', `${flash(q)}<form class="glass card" method="post" action="/g/${id}/zones"><h3>Add a zone</h3>
+<select id="pl"><option value="">Fill X and Z from a player's current position...</option></select>
+<input name="name" placeholder="Zone name (e.g. Police HQ)" required maxlength="40">
+<div class="row"><input id="zx" name="x" type="number" step="any" placeholder="X" required style="flex:1"><input id="zz" name="z" type="number" step="any" placeholder="Z" required style="flex:1"><input name="r" type="number" placeholder="Radius (150)" style="flex:1"></div>
+<select name="alert"><option value="never">${ALERT.never}</option><option value="any">${ALERT.any}</option><option value="civ">${ALERT.civ}</option></select>
+<button class="btn p">Add zone</button><p class="mut">Alerts post to your alerts channel set on the server dashboard.</p></form><br>
+<div class="glass card" style="overflow-x:auto"><table><tr><th>Name</th><th>X / Z</th><th>Radius</th><th>Alerts</th><th></th></tr>${G.zones.map(z => `<tr><td>${esc(z.name)}</td><td>${Math.round(z.x)} / ${Math.round(z.z)}</td><td>${z.r}</td><td>${ALERT[z.alert]}</td><td><form method="post" action="/g/${id}/zones/${z.id}/del"><button class="btn">Delete</button></form></td></tr>`).join('') || '<tr><td colspan=5 class="mut">No zones yet.</td></tr>'}</table></div>
+<script>fetch('/g/${id}/api/live').then(function(r){return r.json()}).then(function(d){var s=document.getElementById('pl');(d.players||[]).forEach(function(p){if(p.x===null)return;var o=document.createElement('option');o.textContent=p.name+' (Postal '+(p.postal||'?')+')';o.dataset.x=p.x;o.dataset.z=p.z;s.appendChild(o)})}).catch(function(){});
+document.getElementById('pl').onchange=function(){var o=this.selectedOptions[0];if(o&&o.dataset.x){document.getElementById('zx').value=o.dataset.x;document.getElementById('zz').value=o.dataset.z}};</script>`));
+});
+app.post('/g/:id/zones', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), b = q.body, x = +b.x, z = +b.z;
+  if (!b.name || b.x === '' || b.z === '' || !isFinite(x) || !isFinite(z) || G.zones.length >= 25) return go(s, q.g.id, 'zones', 'err', 'Check the name and coordinates (max 25 zones).');
+  G.zones.push({ id: rid(), name: b.name.slice(0, 40), x, z, r: Math.min(5000, Math.max(10, +b.r || 150)), alert: ALERT[b.alert] ? b.alert : 'never' });
+  act(G, q.u.user.username, 'Added zone ' + b.name.slice(0, 40)); save(); go(s, q.g.id, 'zones', 'ok', 'Zone added.');
+});
+app.post('/g/:id/zones/:zid/del', who, mine, plusOnly, (q, s) => { const G = gd(q.g.id); G.zones = G.zones.filter(z => z.id !== q.params.zid); save(); go(s, q.g.id, 'zones', 'ok', 'Zone deleted.'); });
+
+// in-game reminders (Lunaly+)
+const RN = new Map();
+app.get('/g/:id/reminders', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id, b = (r, a, l) => `<form method="post" action="/g/${id}/rem/${r.id}/${a}" style="display:inline"><button class="btn">${l}</button></form>`;
+  s.send(sub(q, 'In-game Reminders', `${flash(q)}<form class="glass card" method="post" action="/g/${id}/reminders"><h3>New reminder</h3>
+<select name="kind"><option value="m">Server message (:m)</option><option value="h">Hint (:h)</option></select>
+<input name="text" placeholder="Reminder text" required maxlength="200"><input name="mins" type="number" min="1" max="720" placeholder="Repeat every (minutes)" required>
+<button class="btn p">Add reminder</button></form><br>
+<div class="glass card" style="overflow-x:auto"><table><tr><th>Text</th><th>Type</th><th>Every</th><th>Status</th><th></th></tr>${G.reminders.map(r => `<tr><td>${esc(r.text)}</td><td>${r.kind}</td><td>${r.mins} min</td><td>${r.on ? '<span class="tag">On</span>' : '<span class="mut">Off</span>'}</td><td>${b(r, 'toggle', r.on ? 'Pause' : 'Resume')} ${b(r, 'send', 'Send now')} ${b(r, 'del', 'Delete')}</td></tr>`).join('') || '<tr><td colspan=5 class="mut">No reminders yet.</td></tr>'}</table></div>`));
+});
+app.post('/g/:id/reminders', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), b = q.body, t = String(b.text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  if (!t || G.reminders.length >= 20) return go(s, q.g.id, 'reminders', 'err', 'Enter text (max 20 reminders).');
+  G.reminders.push({ id: rid(), kind: b.kind === 'h' ? ':h' : ':m', text: t, mins: Math.min(720, Math.max(1, +b.mins || 10)), on: true });
+  act(G, q.u.user.username, 'Added reminder'); save(); go(s, q.g.id, 'reminders', 'ok', 'Reminder added.');
+});
+app.post('/g/:id/rem/:rid/:a', who, mine, plusOnly, async (q, s) => {
+  const id = q.params.id, G = gd(id), r = G.reminders.find(x => x.id === q.params.rid);
+  if (!r) return go(s, id, 'reminders', 'err', 'Not found.');
+  if (q.params.a === 'send') { try { await erlc(id, '/command', { command: r.kind + ' ' + r.text }); return go(s, id, 'reminders', 'ok', 'Sent.'); } catch (e) { return go(s, id, 'reminders', 'err', e.message); } }
+  if (q.params.a === 'toggle') { r.on = !r.on; RN.delete(id + r.id); }
+  if (q.params.a === 'del') G.reminders = G.reminders.filter(x => x !== r);
+  save(); go(s, id, 'reminders', 'ok', 'Done.');
+});
+
+// background workers: reminders every 15s, safe zone alerts every 20s
+setInterval(() => {
+  const t = Date.now();
+  for (const [id, G] of Object.entries(D.guilds)) {
+    if (!G.plus || !G.key) continue;
+    for (const r of G.reminders || []) {
+      if (!r.on) continue;
+      const k = id + r.id; if (!RN.has(k)) RN.set(k, t + r.mins * 60000);
+      if (t < RN.get(k)) continue;
+      RN.set(k, t + r.mins * 60000);
+      erlc(id, '/command', { command: r.kind + ' ' + r.text }).catch(() => {});
+    }
+  }
+}, 15000);
+const seen = new Map();
+setInterval(async () => {
+  for (const [id, G] of Object.entries(D.guilds)) {
+    const zs = (G.zones || []).filter(z => z.alert !== 'never');
+    if (!G.plus || !G.key || !G.alertCh || !zs.length) continue;
+    try {
+      const L = await live(id), now = new Set(), prev = seen.get(id);
+      for (const z of zs) for (const p of L.players) {
+        if (!inZ(p, z) || (z.alert === 'civ' && p.team !== 'Civilian')) continue;
+        const k = z.id + ':' + p.name; now.add(k);
+        if (prev && !prev.has(k)) {
+          const ch = await (clients.plus || clients.base)?.channels.fetch(G.alertCh).catch(() => null);
+          ch?.send(ui('Safe zone alert', `**${p.name}** (${p.team}) entered **${z.name}**\nPostal ${p.postal || '?'} - ${p.street || 'Unknown street'}`)).catch(() => {});
+        }
+      }
+      seen.set(id, now);
+    } catch {}
+  }
+}, 20000);
+
+if (E.ERLC_GLOBAL_KEY) console.log('Note: ERLC_GLOBAL_KEY is set and sent with every ER:LC request. Remove it if you get 403 errors.');
+app.listen(E.PORT || 3000, () => console.log('Dashboard on ' + BASE));
