@@ -3,12 +3,13 @@
 try { process.loadEnvFile('.env'); } catch {}
 const fs = require('fs'), crypto = require('crypto'), express = require('express');
 const {
-  Client, GatewayIntentBits, MessageFlags: MF, ContainerBuilder, TextDisplayBuilder, SeparatorBuilder,
+  Client, GatewayIntentBits, Routes, MessageFlags: MF, ContainerBuilder, TextDisplayBuilder, SeparatorBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, SlashCommandBuilder, PermissionFlagsBits: P,
 } = require('discord.js');
 const E = process.env, BASE = (E.BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const LOGO = E.LOGO_URL || '', NAME = E.SITE_NAME || 'Lunaly';
 const SUPPORT = E.SUPPORT_URL || '';
+const LIVE = !!E.STRIPE_KEY && E.LIVE_PAYMENTS === '1'; // real charges only when LIVE_PAYMENTS=1 in .env, otherwise everything is a free demo checkout
 const REDIRECT = E.REDIRECT_URI || BASE + '/callback';
 const ids = {}, clients = {}; // filled when bots log in
 
@@ -43,7 +44,7 @@ const ui = (title, body, btns) => {
 };
 const eph = m => ({ ...m, flags: m.flags | MF.Ephemeral });
 const voteBtn = () => new ButtonBuilder().setCustomId('vote').setLabel('Vote').setStyle(ButtonStyle.Success);
-const invite = id => `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=3072`;
+const invite = id => `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=67111936`;
 
 /* ------------- ER:LC API ------------- */
 const ERR = { 2000: 'No server key was sent.', 2001: 'The server key is formatted wrong.', 2002: 'Invalid or expired server key. Copy a fresh Server Key from your ER:LC private server settings and save it again.', 2003: 'Invalid global API key. Remove or fix ERLC_GLOBAL_KEY in your .env.', 2004: 'This server key has been banned by PRC.', 9998: 'ER:LC says this resource is restricted for your server or key. Get a fresh Server Key from your private server settings and make sure the server has API access.', 3002: 'Your ER:LC server is offline (start the private server first).', 4001: 'Rate limited by ER:LC. Try again in a few seconds.' };
@@ -84,12 +85,13 @@ const CMDS = [
   mk('session', 'Run a session', c => c.addStringOption(o => choice(o, 'action', 'Start', 'Vote', 'End')).setDefaultMemberPermissions(P.ManageGuild)),
   mk('shift', 'Clock in / out', c => c.addStringOption(o => choice(o, 'action', 'Start', 'End', 'Stats'))),
   mk('premium', 'Get Lunaly+ ($7.99/mo)'),
+  mk('buy', 'Get a checkout link for Lunaly+ or Wrapped', c => c.addStringOption(o => choice(o, 'item', 'Plus', 'Wrapped')).setDefaultMemberPermissions(P.ManageGuild)),
   mk('cad', 'Lunaly+: open your CAD'),
   mk('sessionmsg', 'Lunaly+: custom session message', c => c.addStringOption(o => o.setName('text').setDescription('Use {code} {players} {max}').setRequired(true)).setDefaultMemberPermissions(P.ManageGuild)),
 ];
 const votes = new Map();
 
-const run = async (i, plusBot) => {
+const run = async i => {
   if (i.isButton() && i.customId === 'vote') {
     const v = votes.get(i.message.id) ?? new Set(); v.add(i.user.id); votes.set(i.message.id, v);
     return i.update(ui('Session Vote', `Votes: **${v.size}**`, [voteBtn()]));
@@ -97,10 +99,19 @@ const run = async (i, plusBot) => {
   if (!i.isChatInputCommand()) return;
   if (!i.guildId) return i.reply(eph(ui('Servers only', 'Use me inside a server.')));
   const g = i.guildId, G = gd(g), n = i.commandName;
-  const gate = n === 'cad' || n === 'sessionmsg' || (plusBot && n !== 'premium');
+  const gate = n === 'cad' || n === 'sessionmsg' || false;
   if (gate && !G.plus) return i.reply(eph(ui('Lunaly+ only', 'Unlock the CAD, custom session messages and more for **$7.99/mo**.', [link('Upgrade', `${BASE}/g/${g}`)])));
   try {
     if (n === 'setup') { G.key = i.options.getString('key').trim().replace(/^["']|["']$/g, ''); save(); return i.reply(eph(ui('Linked', 'Server key saved.'))); }
+    if (n === 'buy') {
+      const item = i.options.getString('item');
+      if (item === 'plus' && G.plus) return i.reply(eph(ui('Already Lunaly+', 'This server already has **Lunaly+**.')));
+      if (item === 'wrapped' && wOk(G)) return i.reply(eph(ui('Already unlocked', G.plus ? 'Wrapped is included with Lunaly+.' : 'Wrapped is already unlocked for this server.')));
+      await i.deferReply({ flags: MF.Ephemeral });
+      const url = await checkoutUrl(item, g, i.guild?.name || 'Server', i.channelId, i.user.id);
+      const plus = item === 'plus', price = plus ? '$7.99/mo' : WLABEL;
+      return i.editReply(ui(plus ? 'Lunaly+ checkout' : `Wrapped ${WY} checkout`, `${plus ? 'CAD, custom session messages, safe zones and reminders.' : 'Your server year in review, with music.'}\n**${price}**${plus ? '' : ' one-time'} for this server.${LIVE ? '' : '\n*Free during launch: no real payment is taken.*'}`, [link('Pay ' + price, url)]));
+    }
     if (n === 'premium') return i.reply(eph(ui('Lunaly+', G.plus ? 'You already have **Lunaly+**' : 'CAD, custom session messages & more - **$7.99/mo**.', [link(G.plus ? 'Dashboard' : 'Upgrade', `${BASE}/g/${g}`)])));
     if (n === 'cad') return i.reply(ui('Lunaly CAD', 'Warrants, BOLOs, citations & arrests.', [link('Open CAD', `${BASE}/g/${g}/cad`)]));
     if (n === 'sessionmsg') { G.msg = i.options.getString('text'); save(); return i.reply(eph(ui('Saved', G.msg))); }
@@ -150,8 +161,7 @@ const boot = (key, token, cmds, handler, status) => {
   c.on('interactionCreate', handler);
   c.login(token);
 };
-boot('base', E.LUNALY_TOKEN, CMDS, i => run(i, false), '/server ? Lunaly');
-boot('plus', E.LUNALY_PLUS_TOKEN, CMDS, i => run(i, true), 'Lunaly+');
+boot('base', E.LUNALY_TOKEN, CMDS, i => run(i), '/server ? Lunaly');
 boot('theme', E.THEME_TOKEN, [mk('theme', 'Change the Lunaly website theme', c =>
   c.addStringOption(o => o.setName('name').setDescription('Theme').setRequired(true).addChoices(...Object.entries(THEMES).map(([v, t]) => ({ name: t.n, value: v }))))),
   mk('wrapped', 'Control the Lunaly Wrapped release', c => c.addStringOption(o => choice(o, 'action', 'Countdown', 'Release', 'Reset')))],
@@ -165,7 +175,7 @@ boot('theme', E.THEME_TOKEN, [mk('theme', 'Change the Lunaly website theme', c =
 
 /* ------------- website ------------- */
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const page = (body, u) => {
+const page = (body, u, wide) => {
   const t = THEMES[D.theme];
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(NAME)}</title>${LOGO ? `<link rel="icon" href="${esc(LOGO)}">` : ''}<style>
 :root{--a:${t.a};--b:${t.b}}
@@ -220,7 +230,7 @@ details p{animation:fi .4s ease;margin:12px 0 0}
 footer{max-width:1000px;margin:70px auto 36px;padding:0 18px;text-align:center}footer .row{justify-content:center}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
 canvas#map{display:block;width:100%;border-radius:16px;background:rgba(0,0,0,.28)}
-${WRAP_CSS}</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
+${WRAP_CSS}${wide ? 'main,nav{max-width:1500px}' : ''}</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
 <nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/wrapped">Wrapped</a><a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
 <main>${body}</main>
 <footer><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Invite Lunaly</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Discord server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div>
@@ -246,9 +256,13 @@ app.post('/stripe', express.raw({ type: '*/*' }), (q, s) => {
   const h = Object.fromEntries((q.headers['stripe-signature'] || '').split(',').map(x => x.split('=')));
   const ok = h.v1 && crypto.createHmac('sha256', E.STRIPE_WHSEC || '').update(h.t + '.' + q.body).digest('hex') === h.v1;
   if (!ok) return s.sendStatus(400);
-  const ev = JSON.parse(q.body), g = ev.data.object.metadata?.guild;
-  if (g && ev.type === 'checkout.session.completed') { if (ev.data.object.metadata.kind === 'wrapped') gd(g).wrapped = true; else gd(g).plus = true; save(); }
-  if (g && ev.type === 'customer.subscription.deleted') { gd(g).plus = false; save(); }
+  const ev = JSON.parse(q.body), o = ev.data.object, m = o.metadata || {}, g = m.guild;
+  const paid = ev.type === 'checkout.session.async_payment_succeeded' || (ev.type === 'checkout.session.completed' && o.payment_status !== 'unpaid');
+  if (g && paid) {
+    const w = m.kind === 'wrapped'; if (w) gd(g).wrapped = true; else { gd(g).plus = true; brand(g).catch(() => {}); } save();
+    if (m.channel) clients.base?.channels.fetch(m.channel).then(c => c?.send(ui('Payment received', `${m.user ? `<@${m.user}> ` : ''}${w ? `Lunaly Wrapped ${WY} is unlocked for this server.` : 'Lunaly+ is now active on this server.'}`, [link('Open dashboard', `${BASE}/g/${g}`)]))).catch(() => {});
+  }
+  if (g && ev.type === 'customer.subscription.deleted') { gd(g).plus = false; save(); brand(g).catch(() => {}); }
   s.sendStatus(200);
 });
 app.use(express.urlencoded({ extended: false }));
@@ -268,10 +282,10 @@ ${WS().s === 'counting' || WS().s === 'ready' ? `<a href="/wrapped" style="displ
 <div class="grid">${feat('1', 'Invite the bot', 'Add Lunaly to your Discord server with one click.')}${feat('2', 'Link ER:LC', 'Paste your server key with /setup or on the dashboard.')}${feat('3', 'Run your session', 'Use /session, /shift and the rest. You are live.')}</div>
 <h2 class="sec rv" id="pricing">Simple pricing</h2>
 <div class="grid"><div class="glass card rv hov"><h3>Lunaly</h3><div class="num">Free</div><ul class="ck"><li>Server info and players</li><li>Sessions, shifts and logs</li><li>In-game commands</li><li>Web dashboard</li></ul><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Add Lunaly</a></div></div>
-<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Your own Lunaly+ bot</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li><li>More features as they launch</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div>
+<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Lunaly+ name and logo in your server</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li><li>More features as they launch</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div>
 <div class="glass card rv hov"><span class="tag">ONE-TIME</span><h3>Wrapped ${WY}</h3><div class="num">${WLABEL}</div><ul class="ck"><li>Animated year in review of your server</li><li>Staff hours, top staff and CAD stats</li><li>Full screen story with music</li><li>Free with Lunaly+</li></ul><div class="row"><a class="btn" href="/wrapped">Learn more</a></div></div></div>
 <h2 class="sec rv" id="faq">Questions</h2>
-<div class="faq">${faq('Where do I find my ER:LC server key?', 'Open your ER:LC private server settings in game and copy the Server Key, then use /setup or paste it on your dashboard.')}${faq('Do I need a second bot for Lunaly+?', 'Yes. After upgrading, your dashboard shows an invite link for the Lunaly+ bot. Add it to the same server.')}${faq('Can I cancel Lunaly+?', 'Yes, any time from your server dashboard.')}${faq('Who can use the dashboard?', 'Anyone with the Manage Server permission in your Discord server.')}${SUPPORT ? faq('I need help.', `Join our <a href="${esc(SUPPORT)}" style="text-decoration:underline">support server</a> and ask.`) : ''}</div>
+<div class="faq">${faq('Where do I find my ER:LC server key?', 'Open your ER:LC private server settings in game and copy the Server Key, then use /setup or paste it on your dashboard.')}${faq('Do I need a second bot for Lunaly+?', 'No. Lunaly+ is the same bot. When you upgrade, it changes its nickname and logo to Lunaly+ in your server.')}${faq('Can I cancel Lunaly+?', 'Yes, any time from your server dashboard.')}${faq('Who can use the dashboard?', 'Anyone with the Manage Server permission in your Discord server.')}${SUPPORT ? faq('I need help.', `Join our <a href="${esc(SUPPORT)}" style="text-decoration:underline">support server</a> and ask.`) : ''}</div>
 `, u));
 });
 
@@ -298,10 +312,10 @@ app.get('/g/:id', who, mine, (q, s) => {
   s.send(page(`<h1>${esc(q.g.name)} ${p ? '<span class="tag">PLUS</span>' : ''}</h1>${flash(q)}${tiles(id, p)}<br>
 <div class="glass card rv hov"><h3>ER:LC server key</h3><form method="post" action="/g/${id}/key"><input name="key" type="password" placeholder="${G.key ? 'Saved: ' + G.key.slice(0, 4) + '...' + G.key.slice(-4) + ' (' + G.key.length + ' chars) - paste to replace' : 'Paste your server key'}"><button class="btn p">Save and test</button></form><form method="post" action="/g/${id}/key/test"><button class="btn">Test connection</button></form></div><br>
 <div class="glass card rv hov"><h3>Custom session message</h3>${p ? `<form method="post" action="/g/${id}/msg"><textarea name="msg" rows="4" placeholder="Peacetime open! Code {code} - {players}/{max}">${esc(G.msg)}</textarea><button class="btn p">Save</button></form>
-<div class="row"><a class="btn" href="/g/${id}/cad">Open CAD</a>${ids.plus ? `<a class="btn" href="${invite(ids.plus)}">Invite Lunaly+ bot</a>` : ''}</div>`
-    : `<p class="mut">Unlock custom session messages, a full CAD and your own Lunaly+ bot.</p><form method="post" action="/g/${id}/buy"><button class="btn p">Get Lunaly+ - $7.99/mo</button></form>`}</div>
+<div class="row"><a class="btn" href="/g/${id}/cad">Open CAD</a><form method="post" action="/g/${id}/brand" style="display:inline"><button class="btn">Apply Lunaly+ name and logo</button></form></div>`
+    : `<p class="mut">Unlock custom session messages, a full CAD and the Lunaly+ name and logo in your server.</p><form method="post" action="/g/${id}/buy"><button class="btn p">Get Lunaly+ - $7.99/mo</button></form>`}</div>
 ${extraHtml(G, id)}
-${p && !E.STRIPE_KEY ? `<br><form method="post" action="/g/${id}/cancel"><button class="btn">Cancel Plus (demo)</button></form>` : ''}
+${p && !LIVE ? `<br><form method="post" action="/g/${id}/cancel"><button class="btn">Cancel Plus (demo)</button></form>` : ''}
 ${owner ? `<br><form method="post" action="/g/${id}/toggle"><button class="btn">Owner: toggle Plus</button></form>` : ''}`, q.u));
 });
 const testKey = async (q, s) => {
@@ -311,15 +325,9 @@ const testKey = async (q, s) => {
 app.post('/g/:id/key', who, mine, (q, s) => { if (q.body.key) { gd(q.g.id).key = q.body.key.trim().replace(/^["']|["']$/g, ''); save(); } testKey(q, s); });
 app.post('/g/:id/key/test', who, mine, testKey);
 app.post('/g/:id/msg', who, mine, (q, s) => { if (gd(q.g.id).plus) { gd(q.g.id).msg = q.body.msg.slice(0, 1500); save(); } s.redirect('/g/' + q.g.id); });
-app.post('/g/:id/toggle', who, mine, (q, s) => { if (q.u.user.id === E.OWNER_ID) { gd(q.g.id).plus = !gd(q.g.id).plus; save(); } s.redirect('/g/' + q.g.id); });
+app.post('/g/:id/toggle', who, mine, (q, s) => { if (q.u.user.id === E.OWNER_ID) { gd(q.g.id).plus = !gd(q.g.id).plus; save(); brand(q.g.id).catch(() => {}); } s.redirect('/g/' + q.g.id); });
 app.post('/g/:id/buy', who, mine, async (q, s) => {
-  if (!E.STRIPE_KEY) return s.redirect(`/g/${q.g.id}/checkout`); // demo mode: no Stripe key set
-  const id = q.g.id, r = await stripe('/checkout/sessions', {
-    mode: 'subscription', 'line_items[0][quantity]': 1, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][unit_amount]': 799,
-    'line_items[0][price_data][recurring][interval]': 'month', 'line_items[0][price_data][product_data][name]': 'Lunaly+ (' + q.g.name + ')',
-    success_url: `${BASE}/g/${id}`, cancel_url: `${BASE}/g/${id}`, 'metadata[guild]': id, 'subscription_data[metadata][guild]': id,
-  });
-  r.url ? s.redirect(r.url) : s.status(500).send('Stripe error: ' + esc(r.error?.message));
+  try { s.redirect(await checkoutUrl('plus', q.g.id, q.g.name)); } catch (e) { s.status(500).send(esc(e.message)); }
 });
 
 // Demo checkout (used only when STRIPE_KEY is empty): no real payment is taken
@@ -332,23 +340,120 @@ app.get('/g/:id/checkout', who, mine, (q, s) => {
 <select name="method"><option>Credit / Debit card</option><option>PayPal</option><option>Apple Pay</option><option>Google Pay</option></select>
 <label class="mut"><input type="checkbox" required style="width:auto"> I agree to the Terms and the monthly billing.</label>
 <div class="row"><button class="btn p">Pay $7.99</button><a class="btn" href="/g/${id}">Cancel</a></div></form>
-<p class="mut">Demo mode: no real payment is taken yet.</p></div>`, q.u));
+<p class="mut">Free during launch: no real payment is taken.</p></div>`, q.u));
 });
-app.post('/g/:id/checkout', who, mine, (q, s) => { if (!E.STRIPE_KEY) { Object.assign(gd(q.g.id), { plus: true, paidAt: Date.now() }); save(); } s.redirect('/g/' + q.g.id); });
-app.post('/g/:id/cancel', who, mine, (q, s) => { if (!E.STRIPE_KEY) { gd(q.g.id).plus = false; save(); } s.redirect('/g/' + q.g.id); });
+app.post('/g/:id/checkout', who, mine, (q, s) => { if (!LIVE) { Object.assign(gd(q.g.id), { plus: true, paidAt: Date.now() }); save(); brand(q.g.id).catch(() => {}); } s.redirect('/g/' + q.g.id); });
+app.post('/g/:id/cancel', who, mine, (q, s) => { if (!LIVE) { gd(q.g.id).plus = false; save(); brand(q.g.id).catch(() => {}); } s.redirect('/g/' + q.g.id); });
 
-// CAD (Lunaly+ only)
+// CAD (Lunaly+ only): three panel dashboard - profile + online players | create log + live activity | incident logs
 const plusOnly = (q, s, nx) => gd(q.params.id).plus ? nx() : s.redirect('/g/' + q.params.id);
-app.get('/g/:id/cad', who, mine, plusOnly, (q, s) => {
-  const R = gd(q.g.id).records, id = q.g.id;
-  s.send(page(`<h1>CAD - ${esc(q.g.name)}</h1>
-<div class="glass card rv hov"><form method="post" action="/g/${id}/cad"><select name="type"><option>Warrant</option><option>BOLO</option><option>Citation</option><option>Arrest</option></select>
-<input name="name" placeholder="Roblox username" required><textarea name="details" rows="3" placeholder="Details"></textarea><button class="btn p">Add record</button></form></div><br>
-<div class="glass card rv hov"><table><tr><th>Type</th><th>Name</th><th>Details</th><th>By</th><th></th></tr>${R.map((r, i) => `<tr><td><span class="tag">${esc(r.type)}</span></td><td>${esc(r.name)}</td><td>${esc(r.details)}</td><td>${esc(r.by)}</td>
-<td><form method="post" action="/g/${id}/cad/del"><input type="hidden" name="i" value="${i}"><button class="btn">Delete</button></form></td></tr>`).join('') || '<tr><td colspan=5 class="mut">No records yet.</td></tr>'}</table></div>`, q.u));
+const CAD_TYPES = ['Warrant', 'BOLO', 'Citation', 'Arrest', 'Warning', 'Note'];
+const CAD_CSS = `
+.cad{max-width:1500px;margin:0 auto}.cadhead{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.cadhead h1{margin:8px 0 18px}
+.cadgrid{display:grid;grid-template-columns:330px minmax(0,1fr) 400px;gap:18px;align-items:start}.col{display:grid;gap:18px;min-width:0}
+@media(max-width:1150px){.cadgrid{grid-template-columns:1fr 1fr}}@media(max-width:760px){.cadgrid{grid-template-columns:1fr}}
+.ph{display:flex;align-items:center;gap:10px;margin-bottom:12px}.ph h3{margin:0;flex:1}.grip{opacity:.35;letter-spacing:-3px;font-weight:800}
+.pr{display:flex;align-items:center;gap:14px}.pr b{font-size:20px;display:block}
+.av{width:58px;height:58px;border-radius:50%;object-fit:cover;background:linear-gradient(135deg,var(--a),var(--b));display:grid;place-items:center;font-weight:800;color:#08110d;font-size:22px;flex:none;position:relative}
+.avw{position:relative;flex:none}.dot{position:absolute;right:0;bottom:0;width:15px;height:15px;border-radius:50%;border:3px solid #17191f;background:#8a8f98}.dot.on{background:#2ee6a6;box-shadow:0 0 10px #2ee6a6}
+.shift{width:100%;margin-top:16px;padding:13px;border-radius:14px;border:1px solid rgba(46,230,166,.5);background:rgba(46,230,166,.14);color:#2ee6a6;font:700 15px inherit;cursor:pointer;transition:all .25s}
+.shift:hover{background:rgba(46,230,166,.24);transform:translateY(-2px)}.shift.end{border-color:rgba(255,106,106,.55);background:rgba(255,106,106,.14);color:#ff8a8a}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px}.chip input{display:none}
+.chip span{display:inline-block;padding:9px 18px;border-radius:12px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.07);cursor:pointer;font-size:14px;font-weight:600;transition:all .2s}
+.chip span:hover{background:rgba(255,255,255,.14)}.chip input:checked+span{border-color:var(--a);background:rgba(255,255,255,.18);box-shadow:0 0 0 3px rgba(255,255,255,.06),0 0 20px -4px var(--a)}
+.lbl{font-size:13px;color:rgba(255,255,255,.7);margin-top:8px;display:block}
+.pill{display:inline-block;padding:3px 12px;border-radius:99px;font-size:12px;font-weight:700;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08)}
+.pill.live{color:#2ee6a6;border-color:rgba(46,230,166,.5)}
+.t-warrant{color:#ff8a8a}.t-bolo{color:#ffb454}.t-citation{color:#ffd24d}.t-arrest{color:#7cc4ff}.t-warning{color:#ffb454}.t-note{color:#43e0ff}
+.pill[class*=t-]{border-color:currentColor}
+.ol,.fd{max-height:330px;overflow:auto}
+.row2{display:flex;align-items:center;gap:10px;padding:10px 12px;margin:8px 0;border-radius:14px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);cursor:pointer;font-size:14px;transition:all .2s}
+.row2:hover{background:rgba(255,255,255,.14);transform:translateX(3px)}.row2 .cs{color:rgba(255,255,255,.55);font-size:12px;min-width:46px}.row2 b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.team{padding:2px 10px;border-radius:8px;font-size:12px;font-weight:700;border:1px solid currentColor}
+.fr{display:flex;gap:10px;align-items:center;padding:9px 12px;margin:6px 0;border-radius:12px;background:rgba(255,255,255,.06);font-size:14px}
+.fr .k{font-size:11px;font-weight:800;letter-spacing:.5px;min-width:74px}.fr b{font-weight:600}.fr .mut{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fr em{font-style:normal;opacity:.6;font-size:12px}
+.k-joined{color:#2ee6a6}.k-left{color:#ff8a8a}.k-kill{color:#ff6a4d}.k-command{color:#7cc4ff}
+#recs{max-height:640px;overflow:auto}
+.rec{padding:14px 16px;margin:12px 0;border-radius:18px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12)}
+.rh{display:flex;align-items:center;gap:10px}.rh .mut{font-size:12px}.rh form{margin-left:auto}
+.x{background:none;border:0;color:#fff;opacity:.5;font-size:24px;line-height:1;cursor:pointer;margin:0;padding:0 4px;width:auto}.x:hover{opacity:1}
+.who{display:flex;align-items:center;gap:10px;margin:10px 0}.who i{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-weight:800;color:#08110d;background:linear-gradient(135deg,var(--a),var(--b))}
+.why{padding:10px 14px;border-radius:12px;background:rgba(0,0,0,.28)}.why small{font-size:12px}.why p{margin:4px 0 0;font:14px ui-monospace,Menlo,monospace;word-break:break-word}
+.by{font-size:13px;margin-top:10px}
+`;
+const CAD_JS = `(function(){
+var root=document.getElementById('cad'),id=root.dataset.id,ol=document.getElementById('ol'),fd=document.getElementById('fd'),cs=document.getElementById('cs'),oc=document.getElementById('oc'),dl=document.getElementById('online');
+var col={Police:'#4da3ff',Sheriff:'#c8a15a',Fire:'#ff6a4d',DOT:'#ffd24d',Civilian:'#cfd3da',Jail:'#ff9f40'};
+function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function ago(s){return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'}
+function render(d){
+  cs.textContent='ER:LC connected';cs.className='pill live';oc.textContent=d.players.length;
+  ol.innerHTML=d.players.map(function(p){var c=col[p.team]||'#aaa';return '<div class="row2" data-n="'+esc(p.name)+'"><span class="cs">'+esc(p.callsign||'-')+'</span><b>'+esc(p.name)+'</b><span class="team" style="color:'+c+'">'+esc(p.team)+'</span></div>'}).join('')||'<p class="mut">Nobody is in game.</p>';
+  dl.innerHTML=d.players.map(function(p){return '<option value="'+esc(p.name)+'">'}).join('');
+  fd.innerHTML=d.feed.map(function(f){return '<div class="fr"><span class="k k-'+f.k+'">'+f.k.toUpperCase()+'</span><b>'+esc(f.who)+'</b><span class="mut">'+esc(f.text)+'</span><em>'+ago(f.ago)+'</em></div>'}).join('')||'<p class="mut">No activity yet.</p>';
+}
+function tick(){fetch('/g/'+id+'/api/cad').then(function(r){return r.json()}).then(function(d){
+  if(d.error){cs.textContent='Not connected';cs.className='pill';ol.innerHTML='<p class="mut">'+esc(d.error)+'</p>';fd.innerHTML='';return}render(d)}).catch(function(){cs.textContent='Offline';cs.className='pill'})}
+ol.addEventListener('click',function(e){var r=e.target.closest('.row2');if(r){var i=document.getElementById('cadname');i.value=r.dataset.n;i.focus()}});
+var sq=document.getElementById('sq'),cnt=document.getElementById('cnt');
+function filt(){var q=sq.value.toLowerCase(),a=document.querySelectorAll('.rec'),n=0;a.forEach(function(r){var m=r.dataset.q.indexOf(q)>-1;r.style.display=m?'':'none';if(m)n++});cnt.textContent=n+' shown of '+a.length}
+sq.oninput=filt;filt();tick();setInterval(tick,8000);
+})();`;
+// one ER:LC call for players + join/kill/command logs
+const cadLive = async g => {
+  const k = gd(g).key;
+  if (!k) throw Error('No ER:LC server key linked. Add it on the server dashboard.');
+  const h = { 'server-key': k }; if (E.ERLC_GLOBAL_KEY) h.Authorization = E.ERLC_GLOBAL_KEY;
+  const r = await fetch('https://api.erlc.gg/v2/server?Players=true&JoinLogs=true&KillLogs=true&CommandLogs=true', { headers: h });
+  if (!r.ok) throw await apiFail(r);
+  const j = await r.json(), now = Date.now() / 1000;
+  const feed = [
+    ...(j.JoinLogs || []).map(x => ({ t: x.Timestamp, k: x.Join ? 'joined' : 'left', who: nm(x.Player), text: '' })),
+    ...(j.KillLogs || []).map(x => ({ t: x.Timestamp, k: 'kill', who: nm(x.Killer), text: 'killed ' + nm(x.Killed) })),
+    ...(j.CommandLogs || []).map(x => ({ t: x.Timestamp, k: 'command', who: nm(x.Player), text: x.Command })),
+  ].filter(x => x.t).sort((a, b) => b.t - a.t).slice(0, 25).map(x => ({ k: x.k, who: x.who, text: x.text, ago: Math.max(0, Math.round(now - x.t)) }));
+  return { players: (j.Players || []).map(norm), feed };
+};
+app.get('/g/:id/api/cad', who, mine, plusOnly, async (q, s) => {
+  try { s.json(await cadLive(q.g.id)); } catch (e) { s.status(500).json({ error: e.message }); }
 });
-app.post('/g/:id/cad', who, mine, plusOnly, (q, s) => { gd(q.g.id).records.unshift({ type: q.body.type, name: q.body.name.slice(0, 40), details: (q.body.details || '').slice(0, 500), by: q.u.user.username }); save(); s.redirect(`/g/${q.g.id}/cad`); });
+app.get('/g/:id/cad', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id, u = q.u.user, me = G.shifts[u.id], on = !!(me && me.on);
+  const av = u.avatar ? `<img class="av" src="https://cdn.discordapp.com/avatars/${esc(u.id)}/${esc(u.avatar)}.png?size=128" alt="">` : `<div class="av">${esc((u.username || '?')[0].toUpperCase())}</div>`;
+  const chips = CAD_TYPES.map((t, k) => `<label class="chip"><input type="radio" name="type" value="${t}"${k === 0 ? ' checked' : ''}><span class="t-${t.toLowerCase()}">${t}</span></label>`).join('');
+  const cards = G.records.map((r, i) => `<div class="rec" data-q="${esc([r.name, r.details, r.type, r.by].join(' ').toLowerCase())}"><div class="rh"><span class="pill t-${esc(String(r.type).toLowerCase())}">${esc(r.type)}</span><span class="mut">${r.t ? when(r.t) : ''}</span><form method="post" action="/g/${id}/cad/del"><input type="hidden" name="i" value="${i}"><button class="x" title="Delete">&times;</button></form></div>
+<div class="who"><i>${esc(String(r.name || '?')[0].toUpperCase())}</i><b>${esc(r.name)}</b></div>${r.details ? `<div class="why"><small class="mut">Reason</small><p>${esc(r.details)}</p></div>` : ''}<div class="by mut">by ${esc(r.by)}</div></div>`).join('') || '<p class="mut">No records yet. Create one to get started.</p>';
+  const status = on ? `On shift for ${dur(Date.now() - me.on)}` : `Off shift${me && me.total ? ' - ' + dur(me.total) + ' total' : ''}`;
+  s.send(page(`<style>${CAD_CSS}</style><div class="cad" id="cad" data-id="${id}">
+<div class="cadhead"><h1>CAD <span class="mut" style="font-size:18px">${esc(q.g.name)}</span></h1><span class="pill" id="cs">Connecting...</span></div>${flash(q)}
+<div class="cadgrid">
+<div class="col">
+<div class="glass card"><div class="ph"><h3>Profile</h3><span class="grip">&#8942;&#8942;</span></div><div class="pr"><div class="avw">${av}<span class="dot${on ? ' on' : ''}"></span></div><div><b>${esc(u.global_name || u.username)}</b><span class="mut">${q.g.owner ? 'Owner' : 'Manager'} - ${status}</span></div></div>
+<form method="post" action="/g/${id}/cad/shift"><button class="shift${on ? ' end' : ''}">${on ? 'End Shift' : 'Start Shift'}</button></form></div>
+<div class="glass card"><div class="ph"><h3>Online</h3><span class="pill" id="oc">0</span></div><div class="ol" id="ol"><p class="mut">Loading...</p></div></div>
+</div>
+<div class="col">
+<form class="glass card" method="post" action="/g/${id}/cad"><div class="ph"><h3>Create Incident Log</h3><span class="grip">&#8942;&#8942;</span></div><div class="chips">${chips}</div>
+<span class="lbl">Roblox username *</span><input id="cadname" name="name" list="online" placeholder="Search by username (click a player on the left)" required maxlength="40" autocomplete="off"><datalist id="online"></datalist>
+<span class="lbl">Reason</span><textarea name="details" rows="4" maxlength="500" placeholder="Reason for this log"></textarea><button class="btn p">Add log</button></form>
+<div class="glass card"><div class="ph"><h3>Live Activity</h3><span class="pill live">LIVE</span></div><div class="fd" id="fd"><p class="mut">Loading...</p></div></div>
+</div>
+<div class="col">
+<div class="glass card"><div class="ph"><h3>Incident Logs</h3><span class="grip">&#8942;&#8942;</span></div><input id="sq" placeholder="Search by username, type, reason or moderator..."><p class="mut" id="cnt" style="margin:0 0 6px;font-size:13px"></p><div id="recs">${cards}</div></div>
+</div>
+</div></div><script>${CAD_JS}</script>`, q.u, true));
+});
+app.post('/g/:id/cad', who, mine, plusOnly, (q, s) => {
+  const b = q.body, name = String(b.name || '').trim().slice(0, 40);
+  if (name) { gd(q.g.id).records.unshift({ type: CAD_TYPES.includes(b.type) ? b.type : 'Note', name, details: String(b.details || '').slice(0, 500), by: q.u.user.username, t: Date.now() }); save(); }
+  s.redirect(`/g/${q.g.id}/cad`);
+});
 app.post('/g/:id/cad/del', who, mine, plusOnly, (q, s) => { gd(q.g.id).records.splice(+q.body.i, 1); save(); s.redirect(`/g/${q.g.id}/cad`); });
+app.post('/g/:id/cad/shift', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), v = (G.shifts[q.u.user.id] ??= { on: 0, total: 0 });
+  v.name = q.u.user.username; if (v.on) { v.total += Date.now() - v.on; v.on = 0; } else v.on = Date.now();
+  save(); s.redirect(`/g/${q.g.id}/cad`);
+});
 
 
 const LIVE_JS = `
@@ -535,7 +640,7 @@ setInterval(async () => {
         if (!inZ(p, z) || (z.alert === 'civ' && p.team !== 'Civilian')) continue;
         const k = z.id + ':' + p.name; now.add(k);
         if (prev && !prev.has(k)) {
-          const ch = await (clients.plus || clients.base)?.channels.fetch(G.alertCh).catch(() => null);
+          const ch = await clients.base?.channels.fetch(G.alertCh).catch(() => null);
           ch?.send(ui('Safe zone alert', `**${p.name}** (${p.team}) entered **${z.name}**\nPostal ${p.postal || '?'} - ${p.street || 'Unknown street'}`)).catch(() => {});
         }
       }
@@ -752,19 +857,28 @@ app.get('/g/:id/wrapped', who, mine, (q, s) => {
 });
 
 // payments: one-time Stripe checkout (demo checkout when STRIPE_KEY is empty). Lunaly+ servers get it free.
+// one checkout for both the website and the /buy command (demo checkout when STRIPE_KEY is empty)
+const checkoutUrl = async (kind, id, name, ch, user) => {
+  if (!LIVE) return kind === 'plus' ? `${BASE}/g/${id}/checkout` : `${BASE}/g/${id}/wrapped/checkout`;
+  const plus = kind === 'plus', back = plus ? `${BASE}/g/${id}` : `${BASE}/g/${id}/wrapped`;
+  const b = {
+    mode: plus ? 'subscription' : 'payment', 'line_items[0][quantity]': 1, 'line_items[0][price_data][currency]': 'usd',
+    'line_items[0][price_data][unit_amount]': plus ? 799 : WP,
+    'line_items[0][price_data][product_data][name]': plus ? `Lunaly+ (${name})` : `Lunaly Wrapped ${WY} (${name})`,
+    success_url: plus ? back : back + '?ok=' + encodeURIComponent('Payment received. It can take a few seconds to unlock, refresh if needed.'), cancel_url: back,
+    'metadata[guild]': id, 'metadata[kind]': plus ? 'plus' : 'wrapped',
+  };
+  if (ch) b['metadata[channel]'] = ch;
+  if (user) b['metadata[user]'] = user;
+  if (plus) { b['line_items[0][price_data][recurring][interval]'] = 'month'; b['subscription_data[metadata][guild]'] = id; }
+  const r = await stripe('/checkout/sessions', b);
+  if (!r.url) throw Error('Stripe error: ' + (r.error?.message || 'no checkout link returned'));
+  return r.url;
+};
 app.post('/g/:id/wrapped/buy', who, mine, async (q, s) => {
   const id = q.g.id;
   if (wOk(gd(id))) return s.redirect(`/g/${id}/wrapped`);
-  if (!E.STRIPE_KEY) return s.redirect(`/g/${id}/wrapped/checkout`);
-  try {
-    const r = await stripe('/checkout/sessions', {
-      mode: 'payment', 'line_items[0][quantity]': 1, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][unit_amount]': WP,
-      'line_items[0][price_data][product_data][name]': `Lunaly Wrapped ${WY} (${q.g.name})`,
-      success_url: `${BASE}/g/${id}/wrapped?ok=${encodeURIComponent('Payment received. It can take a few seconds to unlock, refresh if needed.')}`, cancel_url: `${BASE}/g/${id}/wrapped`,
-      'metadata[guild]': id, 'metadata[kind]': 'wrapped',
-    });
-    r.url ? s.redirect(r.url) : s.status(500).send('Stripe error: ' + esc(r.error?.message));
-  } catch (e) { s.status(500).send('Stripe error: ' + esc(e.message)); }
+  try { s.redirect(await checkoutUrl('wrapped', id, q.g.name)); } catch (e) { s.status(500).send(esc(e.message)); }
 });
 app.get('/g/:id/wrapped/checkout', who, mine, (q, s) => {
   const id = q.g.id;
@@ -775,9 +889,39 @@ app.get('/g/:id/wrapped/checkout', who, mine, (q, s) => {
 <select name="method"><option>Credit / Debit card</option><option>PayPal</option><option>Apple Pay</option><option>Google Pay</option></select>
 <label class="mut"><input type="checkbox" required style="width:auto"> I agree to the Terms.</label>
 <div class="row"><button class="btn p">Pay ${WLABEL}</button><a class="btn" href="/g/${id}/wrapped">Cancel</a></div></form>
-<p class="mut">Demo mode: no real payment is taken yet.</p></div>`, q.u));
+<p class="mut">Free during launch: no real payment is taken.</p></div>`, q.u));
 });
-app.post('/g/:id/wrapped/checkout', who, mine, (q, s) => { if (!E.STRIPE_KEY) { gd(q.g.id).wrapped = true; save(); } s.redirect(`/g/${q.g.id}/wrapped`); });
+app.post('/g/:id/wrapped/checkout', who, mine, (q, s) => { if (!LIVE) { gd(q.g.id).wrapped = true; save(); } s.redirect(`/g/${q.g.id}/wrapped`); });
+
+
+/* ------------- Lunaly+ branding: same bot, Plus nickname and logo in that server ------------- */
+let PLUS_AVATAR = '';
+const PLUS_NICK = E.PLUS_NICK || 'Lunaly+';
+const loadPlusLogo = async () => {
+  try { PLUS_AVATAR = 'data:image/png;base64,' + fs.readFileSync('plus-logo.png').toString('base64'); return; } catch {}
+  if (E.PLUS_LOGO_URL) try { const r = await fetch(E.PLUS_LOGO_URL), b = Buffer.from(await r.arrayBuffer()); PLUS_AVATAR = `data:${(r.headers.get('content-type') || 'image/png').split(';')[0]};base64,` + b.toString('base64'); } catch {}
+};
+const brand = async id => {
+  const c = clients.base; if (!c) throw Error('The bot is offline.');
+  if (!PLUS_AVATAR) await loadPlusLogo();
+  const G = gd(id), on = G.plus, body = { nick: on ? PLUS_NICK : null };
+  if (on ? PLUS_AVATAR : true) body.avatar = on ? PLUS_AVATAR : null;
+  try { await c.rest.patch(Routes.guildMember(id, '@me'), { body }); G.branded = on; save(); }
+  catch (e) {
+    if (e.code === 50013) throw Error('Lunaly needs the Change Nickname permission. Give it that permission in Server Settings > Roles, or re-invite it with the Invite button on the home page, then press Apply again.');
+    if (e.code === 10004 || e.code === 10007 || e.code === 50001) throw Error('Lunaly is not in that server yet. Invite it first.');
+    throw Error('Discord refused the change: ' + (e.message || e));
+  }
+};
+clients.base?.once('clientReady', async () => {
+  await loadPlusLogo();
+  for (const [id, G] of Object.entries(D.guilds)) if (G.plus && !G.branded && clients.base.guilds.cache.has(id)) { await brand(id).catch(e => console.log('[brand]', id, e.message)); await new Promise(r => setTimeout(r, 1500)); }
+});
+clients.base?.on('guildCreate', g => { if (gd(g.id).plus) brand(g.id).catch(() => {}); });
+app.post('/g/:id/brand', who, mine, plusOnly, async (q, s) => {
+  try { await brand(q.g.id); go(s, q.g.id, '', 'ok', `Done. Lunaly now shows as "${PLUS_NICK}"${PLUS_AVATAR ? ' with the Plus logo' : ' (no plus-logo.png found, so the logo was not changed)'} in your server.`); }
+  catch (e) { go(s, q.g.id, '', 'err', e.message); }
+});
 
 if (E.ERLC_GLOBAL_KEY) console.log('Note: ERLC_GLOBAL_KEY is set and sent with every ER:LC request. Remove it if you get 403 errors.');
 app.listen(E.PORT || 3000, () => console.log('Dashboard on ' + BASE));
