@@ -1,4 +1,4 @@
-// Lunaly - ER:LC bot + Lunaly+ + Theme bot + Dashboard, all in one file.
+//// Lunaly - ER:LC bot + Lunaly+ + Theme bot + Dashboard, all in one file.
 // Needs Node 20.12+ and: npm i discord.js@latest express
 try { process.loadEnvFile('.env'); } catch {}
 const fs = require('fs'), crypto = require('crypto'), express = require('express');
@@ -169,7 +169,7 @@ const boot = (key, token, cmds, handler, status) => {
   c.on('interactionCreate', handler);
   c.login(token);
 };
-boot('base', E.LUNALY_TOKEN, CMDS, i => run(i), '/server ? Lunaly');
+boot('base', E.LUNALY_TOKEN, CMDS, i => run(i), 'Lunaly is the best');
 boot('theme', E.THEME_TOKEN, [mk('theme', 'Change the Lunaly website theme', c =>
   c.addStringOption(o => o.setName('name').setDescription('Theme').setRequired(true).addChoices(...Object.entries(THEMES).map(([v, t]) => ({ name: t.n, value: v }))))),
   mk('wrapped', 'Control the Lunaly Wrapped release', c => c.addStringOption(o => choice(o, 'action', 'Countdown', 'Release', 'Reset')))],
