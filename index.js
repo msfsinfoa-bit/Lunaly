@@ -21,6 +21,8 @@ const save = () => fs.writeFileSync('data.json', JSON.stringify(D, null, 1));
 const gd = id => {
   const g = (D.guilds[id] ??= { key: '', plus: false, msg: '', shifts: {}, records: [] });
   g.zones ??= []; g.reminders ??= []; g.activity ??= []; g.alertCh ??= ''; g.wrapped ??= false;
+  g.depts ??= []; g.apps ??= []; g.slug ??= ''; g.pub ??= false; g.showCode ??= false;
+  g.about ??= ''; g.invite ??= ''; g.nick ??= ''; g.brandErr ??= ''; g.name ??= ''; g.icon ??= '';
   return g;
 };
 
@@ -44,7 +46,8 @@ const ui = (title, body, btns) => {
 };
 const eph = m => ({ ...m, flags: m.flags | MF.Ephemeral });
 const voteBtn = () => new ButtonBuilder().setCustomId('vote').setLabel('Vote').setStyle(ButtonStyle.Success);
-const invite = id => `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=67111936`;
+// permissions: View Channels, Send Messages, Change Nickname, Manage Roles (needed for department roles)
+const invite = id => `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=335547392`;
 
 /* ------------- ER:LC API ------------- */
 const ERR = { 2000: 'No server key was sent.', 2001: 'The server key is formatted wrong.', 2002: 'Invalid or expired server key. Copy a fresh Server Key from your ER:LC private server settings and save it again.', 2003: 'Invalid global API key. Remove or fix ERLC_GLOBAL_KEY in your .env.', 2004: 'This server key has been banned by PRC.', 9998: 'ER:LC says this resource is restricted for your server or key. Get a fresh Server Key from your private server settings and make sure the server has API access.', 3002: 'Your ER:LC server is offline (start the private server first).', 4001: 'Rate limited by ER:LC. Try again in a few seconds.' };
@@ -84,6 +87,7 @@ const CMDS = [
   mk('logs', 'Recent server logs', c => c.addStringOption(o => choice(o, 'type', 'Joins', 'Kills', 'Commands'))),
   mk('session', 'Run a session', c => c.addStringOption(o => choice(o, 'action', 'Start', 'Vote', 'End')).setDefaultMemberPermissions(P.ManageGuild)),
   mk('shift', 'Clock in / out', c => c.addStringOption(o => choice(o, 'action', 'Start', 'End', 'Stats'))),
+  mk('departments', 'Show this server\'s departments'),
   mk('premium', 'Get Lunaly+ ($7.99/mo)'),
   mk('buy', 'Get a checkout link for Lunaly+ or Wrapped', c => c.addStringOption(o => choice(o, 'item', 'Plus', 'Wrapped')).setDefaultMemberPermissions(P.ManageGuild)),
   mk('cad', 'Lunaly+: open your CAD'),
@@ -99,8 +103,7 @@ const run = async i => {
   if (!i.isChatInputCommand()) return;
   if (!i.guildId) return i.reply(eph(ui('Servers only', 'Use me inside a server.')));
   const g = i.guildId, G = gd(g), n = i.commandName;
-  const gate = n === 'cad' || n === 'sessionmsg' || false;
-  if (gate && !G.plus) return i.reply(eph(ui('Lunaly+ only', 'Unlock the CAD, custom session messages and more for **$7.99/mo**.', [link('Upgrade', `${BASE}/g/${g}`)])));
+  if (['cad', 'sessionmsg'].includes(n) && !G.plus) return i.reply(eph(ui('Lunaly+ only', 'Unlock the CAD, custom session messages and more for **$7.99/mo**.', [link('Upgrade', `${BASE}/g/${g}`)])));
   try {
     if (n === 'setup') { G.key = i.options.getString('key').trim().replace(/^["']|["']$/g, ''); save(); return i.reply(eph(ui('Linked', 'Server key saved.'))); }
     if (n === 'buy') {
@@ -110,11 +113,16 @@ const run = async i => {
       await i.deferReply({ flags: MF.Ephemeral });
       const url = await checkoutUrl(item, g, i.guild?.name || 'Server', i.channelId, i.user.id);
       const plus = item === 'plus', price = plus ? '$7.99/mo' : WLABEL;
-      return i.editReply(ui(plus ? 'Lunaly+ checkout' : `Wrapped ${WY} checkout`, `${plus ? 'CAD, custom session messages, safe zones and reminders.' : 'Your server year in review, with music.'}\n**${price}**${plus ? '' : ' one-time'} for this server.${LIVE ? '' : '\n*Free during launch: no real payment is taken.*'}`, [link('Pay ' + price, url)]));
+      return i.editReply(ui(plus ? 'Lunaly+ checkout' : `Wrapped ${WY} checkout`, `${plus ? 'CAD, departments with applications, a public server page, safe zones and reminders. Lunaly also changes its name and logo in your server.' : 'Your server year in review, with music.'}\n**${price}**${plus ? '' : ' one-time'} for this server.${LIVE ? '' : '\n*Free during launch: no real payment is taken.*'}`, [link('Pay ' + price, url)]));
     }
-    if (n === 'premium') return i.reply(eph(ui('Lunaly+', G.plus ? 'You already have **Lunaly+**' : 'CAD, custom session messages & more - **$7.99/mo**.', [link(G.plus ? 'Dashboard' : 'Upgrade', `${BASE}/g/${g}`)])));
+    if (n === 'premium') return i.reply(eph(ui('Lunaly+', G.plus ? 'You already have **Lunaly+**' : 'CAD, departments with applications, a public server page & more - **$7.99/mo**.', [link(G.plus ? 'Dashboard' : 'Upgrade', `${BASE}/g/${g}`)])));
     if (n === 'cad') return i.reply(ui('Lunaly CAD', 'Warrants, BOLOs, citations & arrests.', [link('Open CAD', `${BASE}/g/${g}/cad`)]));
     if (n === 'sessionmsg') { G.msg = i.options.getString('text'); save(); return i.reply(eph(ui('Saved', G.msg))); }
+    if (n === 'departments') {
+      const pubUrl = G.plus && G.pub && G.slug;
+      const L = G.depts.map(d => `- **${d.name}**${d.short ? ` (${d.short})` : ''} - ${d.members.length} member${d.members.length === 1 ? '' : 's'}${G.plus && d.open ? ' - applications open' : ''}`).join('\n');
+      return i.reply(ui('Departments', L || 'No departments yet. Create them on the dashboard.', [link(pubUrl ? 'Public page' : 'Manage', pubUrl ? `${BASE}/s/${G.slug}` : `${BASE}/g/${g}/departments`)]));
+    }
     if (n === 'shift') {
       const a = i.options.getString('action'), s = (G.shifts[i.user.id] ??= { on: 0, total: 0 });
       s.name = i.user.username;
@@ -179,61 +187,67 @@ const page = (body, u, wide) => {
   const t = THEMES[D.theme];
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(NAME)}</title>${LOGO ? `<link rel="icon" href="${esc(LOGO)}">` : ''}<style>
 :root{--a:${t.a};--b:${t.b}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;color:#fff;font:16px/1.5 -apple-system,"SF Pro Display",Inter,system-ui,sans-serif;
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;min-height:100vh;color:#fff;font:16px/1.5 -apple-system,"SF Pro Display",Inter,system-ui,sans-serif;
 background:radial-gradient(900px 600px at 10% 0,${t.bg1},transparent 60%),radial-gradient(900px 700px at 95% 100%,${t.bg2},transparent 60%),#06070a;background-attachment:fixed}
 body:before,body:after{content:"";position:fixed;width:420px;height:420px;border-radius:50%;filter:blur(90px);opacity:.35;z-index:-1}
-body:before{background:var(--a);top:-120px;right:8%}body:after{background:var(--b);bottom:-140px;left:6%}
+body:before{background:var(--a);top:-120px;right:8%;animation:fl 14s ease-in-out infinite}
+body:after{background:var(--b);bottom:-140px;left:6%;animation:fl 18s ease-in-out infinite reverse}
+@keyframes fl{50%{transform:translate(50px,30px) scale(1.15)}}
 #s{position:fixed;inset:0;pointer-events:none;z-index:5}
+a{color:inherit;text-decoration:none}.mut{opacity:.7}
+/* glass */
 .glass{position:relative;overflow:hidden;background:linear-gradient(135deg,rgba(255,255,255,.16),rgba(255,255,255,.04));backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);border:1px solid rgba(255,255,255,.18);border-radius:26px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -1px 0 rgba(255,255,255,.05),0 20px 50px rgba(0,0,0,.35)}
 .glass:before{content:"";position:absolute;inset:0;background:linear-gradient(120deg,rgba(255,255,255,.18),transparent 35%);pointer-events:none}
-nav{position:sticky;top:14px;margin:14px auto;max-width:1000px;display:flex;align-items:center;gap:14px;padding:10px 20px;border-radius:999px;z-index:9}
-nav b{font-size:20px;margin-right:auto}a{color:inherit;text-decoration:none}
-main{max-width:1000px;margin:30px auto;padding:0 18px}
-.btn{display:inline-block;padding:9px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;cursor:pointer;font:600 14px inherit;backdrop-filter:blur(10px)}
-.btn:hover{background:rgba(255,255,255,.2)}.p{background:linear-gradient(135deg,var(--a),var(--b));border:0;color:#08110d}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px}.card{padding:22px}
-.card h3{margin:8px 0 4px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.tag{font-size:12px;padding:2px 10px;border-radius:99px;background:linear-gradient(135deg,var(--a),var(--b));color:#08110d;font-weight:700}
-.hero{text-align:center;padding:70px 20px}.hero h1{font-size:64px;margin:0;background:linear-gradient(135deg,#fff,var(--a),var(--b));-webkit-background-clip:text;color:transparent}
-input,textarea,select{width:100%;padding:12px 14px;margin:8px 0;border-radius:16px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.25);color:#fff;font:inherit}
-td,th{padding:8px;text-align:left;border-bottom:1px solid rgba(255,255,255,.1)}table{width:100%;border-collapse:collapse}.mut{opacity:.7}.logo{width:32px;height:32px;border-radius:10px;object-fit:cover}.logo.big{width:110px;height:110px;border-radius:28px;display:block;margin:0 auto 18px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
-
-html{scroll-behavior:smooth}
-body:before{animation:fl 14s ease-in-out infinite}body:after{animation:fl 18s ease-in-out infinite reverse}
-@keyframes fl{50%{transform:translate(50px,30px) scale(1.15)}}
-nav{animation:dn .7s cubic-bezier(.2,.8,.2,1)}@keyframes dn{from{transform:translateY(-40px);opacity:0}}
+.glass.rv{transition:opacity .7s ease,transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .35s,border-color .35s}
+.hov:hover,.rv.in.hov:hover{transform:translateY(-7px);border-color:rgba(255,255,255,.4);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 26px 60px rgba(0,0,0,.45),0 0 40px -10px var(--a)}
+.rv{opacity:0;transform:translateY(26px)}.rv.in{opacity:1;transform:none}
+/* layout */
+nav{position:sticky;top:14px;margin:14px auto;max-width:1000px;display:flex;align-items:center;gap:14px;padding:10px 20px;border-radius:999px;z-index:9;animation:dn .7s cubic-bezier(.2,.8,.2,1)}
+@keyframes dn{from{transform:translateY(-40px);opacity:0}}
+nav b{font-size:20px;margin-right:auto}
 nav a:not(.btn){position:relative;opacity:.8;transition:opacity .2s}nav a:not(.btn):hover{opacity:1}
 nav a:not(.btn):after{content:"";position:absolute;left:0;bottom:-4px;height:2px;width:0;border-radius:2px;background:linear-gradient(90deg,var(--a),var(--b));transition:width .3s}
 nav a:not(.btn):hover:after{width:100%}
-main{animation:fi .7s ease}@keyframes fi{from{opacity:0;transform:translateY(14px)}}
-.btn{position:relative;overflow:hidden;transition:transform .25s cubic-bezier(.2,.8,.2,1),box-shadow .25s,background .25s}
-.btn:hover{transform:translateY(-3px);box-shadow:0 10px 26px rgba(0,0,0,.4)}.btn:active{transform:scale(.94);box-shadow:none}
+main{max-width:1000px;margin:30px auto;padding:0 18px;animation:fi .7s ease}@keyframes fi{from{opacity:0;transform:translateY(14px)}}
+footer{max-width:1000px;margin:70px auto 36px;padding:0 18px;text-align:center}footer .row{justify-content:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px}.card{padding:22px}
+.card h3{margin:8px 0 4px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.sec{text-align:center;font-size:34px;margin:80px 0 26px;scroll-margin-top:90px}
+/* buttons */
+.btn{position:relative;overflow:hidden;display:inline-block;padding:9px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;cursor:pointer;font-family:inherit;font-weight:600;font-size:14px;line-height:1.5;backdrop-filter:blur(10px);transition:transform .25s cubic-bezier(.2,.8,.2,1),box-shadow .25s,background .25s}
+.btn:hover{background:rgba(255,255,255,.2);transform:translateY(-3px);box-shadow:0 10px 26px rgba(0,0,0,.4)}.btn:active{transform:scale(.94);box-shadow:none}
+.btn.p,.btn.p:hover{background:linear-gradient(135deg,var(--a),var(--b));border:0;color:#08110d}.btn.p:hover{filter:brightness(1.1)}
 .btn:after{content:"";position:absolute;top:0;left:-120%;width:60%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);transform:skewX(-20deg);transition:left .6s}
 .btn:hover:after{left:140%}
 .rip{position:absolute;border-radius:50%;background:rgba(255,255,255,.55);transform:scale(0);animation:rip .6s ease-out;pointer-events:none}@keyframes rip{to{transform:scale(4);opacity:0}}
-.rv{opacity:0;transform:translateY(26px)}.rv.in{opacity:1;transform:none}
-.glass.rv{transition:opacity .7s ease,transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .35s,border-color .35s}
-.hov:hover,.rv.in.hov:hover{transform:translateY(-7px);border-color:rgba(255,255,255,.4);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 26px 60px rgba(0,0,0,.45),0 0 40px -10px var(--a)}
-.hero h1{background:linear-gradient(90deg,#fff,var(--a),var(--b),#fff);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 6s linear infinite}
-@keyframes sh{to{background-position:200% center}}
-.logo.big{animation:bob 4s ease-in-out infinite}@keyframes bob{50%{transform:translateY(-9px)}}
-.tag{animation:pl 2.4s ease-in-out infinite}@keyframes pl{50%{box-shadow:0 0 16px var(--a)}}
+/* forms and tables */
+input,textarea,select{width:100%;padding:12px 14px;margin:8px 0;border-radius:16px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.25);color:#fff;font:inherit;transition:border-color .2s,box-shadow .2s}
 input:focus,textarea:focus,select:focus{outline:0;border-color:var(--a);box-shadow:0 0 0 4px rgba(255,255,255,.09)}
-input,textarea,select{transition:border-color .2s,box-shadow .2s}
-.sec{text-align:center;font-size:34px;margin:80px 0 26px;scroll-margin-top:90px}
+input[type=color]{padding:4px;height:46px;cursor:pointer}
+.lbl{display:block;font-size:13px;opacity:.7;margin-top:8px}
+td,th{padding:8px;text-align:left;border-bottom:1px solid rgba(255,255,255,.1)}table{width:100%;border-collapse:collapse}
+/* bits */
+.tag{font-size:12px;padding:2px 10px;border-radius:99px;background:linear-gradient(135deg,var(--a),var(--b));color:#08110d;font-weight:700;animation:pl 2.4s ease-in-out infinite}@keyframes pl{50%{box-shadow:0 0 16px var(--a)}}
+.pill{display:inline-block;padding:3px 12px;border-radius:99px;font-size:12px;font-weight:700;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08)}.pill.live{color:#2ee6a6;border-color:rgba(46,230,166,.5)}
+.logo{width:32px;height:32px;border-radius:10px;object-fit:cover}.logo.big{width:110px;height:110px;border-radius:28px;display:block;margin:0 auto 18px;box-shadow:0 12px 40px rgba(0,0,0,.4);animation:bob 4s ease-in-out infinite}@keyframes bob{50%{transform:translateY(-9px)}}
+.sicon{width:72px;height:72px;border-radius:22px;object-fit:cover;display:grid;place-items:center;font-weight:800;font-size:28px;color:#08110d;background:linear-gradient(135deg,var(--a),var(--b));flex:none}
+.sh{display:flex;align-items:center;gap:18px;flex-wrap:wrap}.sh h1{margin:0}
+.dept{border-left:4px solid var(--c,var(--a))}
+.hero{text-align:center;padding:70px 20px}.hero h1{font-size:64px;margin:0}
+.hero h1,.cdt{background:linear-gradient(90deg,#fff,var(--a),var(--b),#fff);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 6s linear infinite}@keyframes sh{to{background-position:200% center}}
 .stats{text-align:center}.num{font-size:44px;font-weight:800;background:linear-gradient(135deg,var(--a),var(--b));-webkit-background-clip:text;background-clip:text;color:transparent}
-.ico{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-weight:800;font-size:20px;color:#08110d;background:linear-gradient(135deg,var(--a),var(--b));transition:transform .4s}
-.hov:hover .ico{transform:rotate(-10deg) scale(1.12)}
+.ico{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-weight:800;font-size:20px;color:#08110d;background:linear-gradient(135deg,var(--a),var(--b));transition:transform .4s}.hov:hover .ico{transform:rotate(-10deg) scale(1.12)}
 ul.ck{list-style:none;padding:0;margin:14px 0 0}ul.ck li{padding:5px 0}ul.ck li:before{content:"+";color:var(--b);font-weight:800;margin-right:10px}
 .faq{display:grid;gap:12px}details{padding:16px 22px;cursor:pointer}summary{font-weight:600;list-style:none}summary::-webkit-details-marker{display:none}
 summary:after{content:"+";float:right;transition:transform .3s}details[open] summary:after{transform:rotate(45deg)}details[open] summary{color:var(--a)}
 details p{animation:fi .4s ease;margin:12px 0 0}
-footer{max-width:1000px;margin:70px auto 36px;padding:0 18px;text-align:center}footer .row{justify-content:center}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
 canvas#map{display:block;width:100%;border-radius:16px;background:rgba(0,0,0,.28)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
 ${WRAP_CSS}${wide ? 'main,nav{max-width:1500px}' : ''}</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
-<nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/wrapped">Wrapped</a><a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
+<nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/servers">Servers</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/wrapped">Wrapped</a><a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
 <main>${body}</main>
-<footer><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Invite Lunaly</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Discord server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div>
+<footer><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Invite Lunaly</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Discord server</a>` : ''}<a class="btn" href="/servers">Servers</a><a class="btn" href="/dash">Dashboard</a></div>
 <p class="mut" style="margin-top:20px">${esc(NAME)} is not affiliated with Roblox or Emergency Response: Liberty County.</p></footer>
 <script>const c=document.getElementById('s');if(c){const x=c.getContext('2d');let W,H;const r=()=>{W=c.width=innerWidth;H=c.height=innerHeight};r();onresize=r;
 const f=Array.from({length:90},()=>({x:Math.random()*innerWidth,y:Math.random()*innerHeight,r:Math.random()*2.5+.8,v:Math.random()+.4}));
@@ -247,11 +261,20 @@ document.querySelectorAll('[data-count]').forEach(function(el){var t=+el.dataset
 
 const S = new Map(), app = express();
 const cookie = q => Object.fromEntries((q.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('=')));
-const who = (q, s, nx) => { q.u = S.get(cookie(q).sid); q.u ? nx() : s.redirect('/login'); };
-const mine = (q, s, nx) => { q.g = q.u.guilds.find(x => x.id === q.params.id); q.g ? nx() : s.sendStatus(403); };
+// not logged in: remember where they were going, send them to Discord, then bring them back
+const who = (q, s, nx) => {
+  q.u = S.get(cookie(q).sid); if (q.u) return nx();
+  s.setHeader('Set-Cookie', `nx=${encodeURIComponent(q.originalUrl)}; Path=/; Max-Age=600; SameSite=Lax`).redirect('/login');
+};
+const mine = (q, s, nx) => {
+  q.g = q.u.guilds.find(x => x.id === q.params.id); if (!q.g) return s.sendStatus(403);
+  const G = gd(q.g.id), ic = q.g.icon ? `https://cdn.discordapp.com/icons/${q.g.id}/${q.g.icon}.png?size=128` : '';
+  if (G.name !== q.g.name || G.icon !== ic) { G.name = q.g.name; G.icon = ic; save(); }
+  nx();
+};
 const stripe = async (p, b) => (await fetch('https://api.stripe.com/v1' + p, { method: 'POST', headers: { Authorization: 'Bearer ' + E.STRIPE_KEY, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(b) })).json();
 
-// Stripe webhook (raw body) - flips Lunaly+ on/off automatically
+// Stripe webhook (raw body) - flips Lunaly+ on/off automatically and re-brands the bot
 app.post('/stripe', express.raw({ type: '*/*' }), (q, s) => {
   const h = Object.fromEntries((q.headers['stripe-signature'] || '').split(',').map(x => x.split('=')));
   const ok = h.v1 && crypto.createHmac('sha256', E.STRIPE_WHSEC || '').update(h.t + '.' + q.body).digest('hex') === h.v1;
@@ -260,7 +283,7 @@ app.post('/stripe', express.raw({ type: '*/*' }), (q, s) => {
   const paid = ev.type === 'checkout.session.async_payment_succeeded' || (ev.type === 'checkout.session.completed' && o.payment_status !== 'unpaid');
   if (g && paid) {
     const w = m.kind === 'wrapped'; if (w) gd(g).wrapped = true; else { gd(g).plus = true; brand(g).catch(() => {}); } save();
-    if (m.channel) clients.base?.channels.fetch(m.channel).then(c => c?.send(ui('Payment received', `${m.user ? `<@${m.user}> ` : ''}${w ? `Lunaly Wrapped ${WY} is unlocked for this server.` : 'Lunaly+ is now active on this server.'}`, [link('Open dashboard', `${BASE}/g/${g}`)]))).catch(() => {});
+    if (m.channel) clients.base?.channels.fetch(m.channel).then(c => c?.send(ui('Payment received', `${m.user ? `<@${m.user}> ` : ''}${w ? `Lunaly Wrapped ${WY} is unlocked for this server.` : 'Lunaly+ is now active on this server. Lunaly is updating its name and logo.'}`, [link('Open dashboard', `${BASE}/g/${g}`)]))).catch(() => {});
   }
   if (g && ev.type === 'customer.subscription.deleted') { gd(g).plus = false; save(); brand(g).catch(() => {}); }
   s.sendStatus(200);
@@ -273,19 +296,19 @@ const stat = (n, l) => `<div class="glass card rv hov"><div class="num" data-cou
 app.get('/', (q, s) => {
   const u = S.get(cookie(q).sid), gs = Object.values(D.guilds);
   s.send(page(`
-${WS().s === 'counting' || WS().s === 'ready' ? `<a href="/wrapped" style="display:block">${cdHtml()}</a><br>` : WS().s === 'live' ? `<a class="glass card rv hov" href="/wrapped" style="display:block;text-align:center;margin-bottom:20px"><span class="tag">NEW</span> &nbsp; Lunaly Wrapped ${WY} is out now. Watch it</a>` : ''}<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC bot for sessions, shifts and moderation.</p>
-<div class="row" style="justify-content:center"><a class="btn p" href="${ids.base ? invite(ids.base) : '#'}">Add to Discord</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Support server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div></div>
-<div class="grid stats">${stat(gs.length, 'Servers set up')}${stat(gs.filter(g => g.plus).length, 'Lunaly+ servers')}${stat(CMDS.length, 'Slash commands')}</div>
-<h2 class="sec rv" id="features">Everything your sessions need</h2>
-<div class="grid">${feat('S', 'Live server info', 'See players, join code and queue straight from ER:LC with /server and /players.')}${feat('V', 'Session tools', 'Start, vote on and end sessions with clean, modern Discord messages.')}${feat('T', 'Shift tracking', 'Staff clock in and out, and Lunaly keeps their total time.')}${feat('C', 'In-game commands', 'Run ER:LC commands from Discord without opening Roblox.')}${feat('L', 'Server logs', 'Check recent joins, kills and command usage in seconds.')}${feat('D', 'Web dashboard', 'Link your server key and manage everything from any device.')}${feat('M', 'Live player map', 'See where everyone is in your ER:LC server, with postals and streets, updating live.')}${feat('Z', 'Safe zones', 'Draw zones on the map and get Discord alerts when players enter them.')}${feat('R', 'In-game reminders', 'Schedule hints and messages that Lunaly+ sends in game automatically.')}</div>
+${WS().s === 'counting' || WS().s === 'ready' ? `<a href="/wrapped" style="display:block">${cdHtml()}</a><br>` : WS().s === 'live' ? `<a class="glass card rv hov" href="/wrapped" style="display:block;text-align:center;margin-bottom:20px"><span class="tag">NEW</span> &nbsp; Lunaly Wrapped ${WY} is out now. Watch it</a>` : ''}<div class="hero">${LOGO ? `<img class="logo big" src="${esc(LOGO)}" alt="">` : ''}<h1>${esc(NAME)}</h1><p class="mut" style="font-size:20px">The festive ER:LC platform for sessions, departments and moderation.</p>
+<div class="row" style="justify-content:center"><a class="btn p" href="${ids.base ? invite(ids.base) : '#'}">Add to Discord</a><a class="btn" href="/servers">Browse servers</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Support server</a>` : ''}<a class="btn" href="/dash">Dashboard</a></div></div>
+<div class="grid stats">${stat(gs.length, 'Servers set up')}${stat(gs.filter(g => g.plus).length, 'Lunaly+ servers')}${stat(gs.filter(g => g.plus && g.pub).length, 'Public servers')}${stat(CMDS.length, 'Slash commands')}</div>
+<h2 class="sec rv" id="features">Everything your community needs</h2>
+<div class="grid">${feat('D', 'Departments', 'Create departments, set Discord roles and manage every roster from the dashboard.')}${feat('A', 'Applications', 'Players apply on your public page. You accept and Lunaly hands out the role.')}${feat('P', 'Public server page', 'Your own page on the Lunaly directory with live players, departments and open positions.')}${feat('B', 'Automatic branding', 'Upgrade to Lunaly+ and the bot changes its name and logo in your server instantly.')}${feat('S', 'Live server info', 'See players, join code and queue straight from ER:LC with /server and /players.')}${feat('V', 'Session tools', 'Start, vote on and end sessions with clean, modern Discord messages.')}${feat('T', 'Shift tracking', 'Staff clock in and out, and Lunaly keeps their total time.')}${feat('C', 'In-game commands', 'Run ER:LC commands from Discord without opening Roblox.')}${feat('L', 'Server logs', 'Check recent joins, kills and command usage in seconds.')}${feat('M', 'Live player map', 'See where everyone is in your ER:LC server, with postals and streets, updating live.')}${feat('Z', 'Safe zones', 'Draw zones on the map and get Discord alerts when players enter them.')}${feat('R', 'In-game reminders', 'Schedule hints and messages that Lunaly+ sends in game automatically.')}</div>
 <h2 class="sec rv">Get started in 3 steps</h2>
-<div class="grid">${feat('1', 'Invite the bot', 'Add Lunaly to your Discord server with one click.')}${feat('2', 'Link ER:LC', 'Paste your server key with /setup or on the dashboard.')}${feat('3', 'Run your session', 'Use /session, /shift and the rest. You are live.')}</div>
+<div class="grid">${feat('1', 'Invite the bot', 'Add Lunaly to your Discord server with one click.')}${feat('2', 'Link ER:LC', 'Paste your server key with /setup or on the dashboard.')}${feat('3', 'Run your community', 'Build departments, run sessions and go public. You are live.')}</div>
 <h2 class="sec rv" id="pricing">Simple pricing</h2>
-<div class="grid"><div class="glass card rv hov"><h3>Lunaly</h3><div class="num">Free</div><ul class="ck"><li>Server info and players</li><li>Sessions, shifts and logs</li><li>In-game commands</li><li>Web dashboard</li></ul><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Add Lunaly</a></div></div>
-<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Lunaly+ name and logo in your server</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li><li>More features as they launch</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div>
+<div class="grid"><div class="glass card rv hov"><h3>Lunaly</h3><div class="num">Free</div><ul class="ck"><li>Server info and players</li><li>Sessions, shifts and logs</li><li>In-game commands</li><li>Up to 3 departments</li><li>Web dashboard</li></ul><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Add Lunaly</a></div></div>
+<div class="glass card rv hov"><span class="tag">PLUS</span><h3>Lunaly+</h3><div class="num">$7.99<span class="mut" style="font-size:16px"> / month</span></div><ul class="ck"><li>Everything in Lunaly</li><li>Lunaly+ name and logo applied automatically</li><li>Public server page and directory listing</li><li>Department applications with automatic roles</li><li>Up to 25 departments</li><li>Full CAD (warrants, BOLOs, citations, arrests)</li><li>Custom session messages</li><li>Safe zones with Discord alerts</li><li>Automatic in-game reminders</li></ul><div class="row"><a class="btn p" href="/dash">Get Lunaly+</a></div></div>
 <div class="glass card rv hov"><span class="tag">ONE-TIME</span><h3>Wrapped ${WY}</h3><div class="num">${WLABEL}</div><ul class="ck"><li>Animated year in review of your server</li><li>Staff hours, top staff and CAD stats</li><li>Full screen story with music</li><li>Free with Lunaly+</li></ul><div class="row"><a class="btn" href="/wrapped">Learn more</a></div></div></div>
 <h2 class="sec rv" id="faq">Questions</h2>
-<div class="faq">${faq('Where do I find my ER:LC server key?', 'Open your ER:LC private server settings in game and copy the Server Key, then use /setup or paste it on your dashboard.')}${faq('Do I need a second bot for Lunaly+?', 'No. Lunaly+ is the same bot. When you upgrade, it changes its nickname and logo to Lunaly+ in your server.')}${faq('Can I cancel Lunaly+?', 'Yes, any time from your server dashboard.')}${faq('Who can use the dashboard?', 'Anyone with the Manage Server permission in your Discord server.')}${SUPPORT ? faq('I need help.', `Join our <a href="${esc(SUPPORT)}" style="text-decoration:underline">support server</a> and ask.`) : ''}</div>
+<div class="faq">${faq('Where do I find my ER:LC server key?', 'Open your ER:LC private server settings in game and copy the Server Key, then use /setup or paste it on your dashboard.')}${faq('Do I need a second bot for Lunaly+?', 'No. Lunaly+ is the same bot. The moment you upgrade, it changes its nickname and logo to Lunaly+ in your server.')}${faq('How do departments and applications work?', 'Create departments on your dashboard and link a Discord role to each one. With Lunaly+, players apply on your public page and Lunaly gives them the role when you accept.')}${faq('Can I cancel Lunaly+?', 'Yes, any time from your server dashboard.')}${faq('Who can use the dashboard?', 'Anyone with the Manage Server permission in your Discord server.')}${SUPPORT ? faq('I need help.', `Join our <a href="${esc(SUPPORT)}" style="text-decoration:underline">support server</a> and ask.`) : ''}</div>
 `, u));
 });
 
@@ -297,7 +320,8 @@ app.get('/callback', async (q, s) => {
     const user = await (await fetch('https://discord.com/api/users/@me', { headers: H })).json();
     const guilds = (await (await fetch('https://discord.com/api/users/@me/guilds', { headers: H })).json()).filter(g => g.owner || (BigInt(g.permissions) & 0x20n));
     const sid = crypto.randomBytes(24).toString('hex'); S.set(sid, { user, guilds });
-    s.setHeader('Set-Cookie', `sid=${sid}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax`).redirect('/dash');
+    let nx = ''; try { nx = decodeURIComponent(cookie(q).nx || ''); } catch {}
+    s.setHeader('Set-Cookie', [`sid=${sid}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax`, 'nx=; Path=/; Max-Age=0']).redirect(/^\/(?!\/)/.test(nx) ? nx : '/dash');
   } catch { s.status(500).send('Login failed'); }
 });
 
@@ -307,14 +331,16 @@ app.get('/dash', who, (q, s) => s.send(page(`<h1>Hello, ${esc(q.u.user.global_na
 <div class="row"><a class="btn p" href="/g/${g.id}">Dashboard</a>${p ? `<a class="btn" href="/g/${g.id}/cad">CAD</a>` : ''}</div></div>`;
 }).join('')}</div>`, q.u)));
 
+const brandCard = (G, id) => `<br><div class="glass card rv hov"><h3>Lunaly+ branding</h3><p class="mut">${G.branded ? `Active. Lunaly shows as <b>${esc(G.nick || PLUS_NICK)}</b> with the Plus logo in your server.` : 'Not applied yet. It applies automatically, or press the button.'}${G.brandErr ? `<br><span style="color:#ff8a8a">${esc(G.brandErr)}</span>` : ''}</p>
+<form method="post" action="/g/${id}/brand"><input name="nick" maxlength="32" placeholder="${esc(PLUS_NICK)}" value="${esc(G.nick)}"><button class="btn p">Apply name and logo</button></form></div>`;
 app.get('/g/:id', who, mine, (q, s) => {
   const G = gd(q.g.id), p = G.plus, id = q.g.id, owner = q.u.user.id === E.OWNER_ID;
   s.send(page(`<h1>${esc(q.g.name)} ${p ? '<span class="tag">PLUS</span>' : ''}</h1>${flash(q)}${tiles(id, p)}<br>
 <div class="glass card rv hov"><h3>ER:LC server key</h3><form method="post" action="/g/${id}/key"><input name="key" type="password" placeholder="${G.key ? 'Saved: ' + G.key.slice(0, 4) + '...' + G.key.slice(-4) + ' (' + G.key.length + ' chars) - paste to replace' : 'Paste your server key'}"><button class="btn p">Save and test</button></form><form method="post" action="/g/${id}/key/test"><button class="btn">Test connection</button></form></div><br>
 <div class="glass card rv hov"><h3>Custom session message</h3>${p ? `<form method="post" action="/g/${id}/msg"><textarea name="msg" rows="4" placeholder="Peacetime open! Code {code} - {players}/{max}">${esc(G.msg)}</textarea><button class="btn p">Save</button></form>
-<div class="row"><a class="btn" href="/g/${id}/cad">Open CAD</a><form method="post" action="/g/${id}/brand" style="display:inline"><button class="btn">Apply Lunaly+ name and logo</button></form></div>`
-    : `<p class="mut">Unlock custom session messages, a full CAD and the Lunaly+ name and logo in your server.</p><form method="post" action="/g/${id}/buy"><button class="btn p">Get Lunaly+ - $7.99/mo</button></form>`}</div>
-${extraHtml(G, id)}
+<div class="row"><a class="btn" href="/g/${id}/cad">Open CAD</a></div>`
+    : `<p class="mut">Unlock custom session messages, departments with applications, a public server page, a full CAD and the Lunaly+ name and logo in your server.</p><form method="post" action="/g/${id}/buy"><button class="btn p">Get Lunaly+ - $7.99/mo</button></form>`}</div>
+${p ? brandCard(G, id) : ''}${extraHtml(G, id)}
 ${p && !LIVE ? `<br><form method="post" action="/g/${id}/cancel"><button class="btn">Cancel Plus (demo)</button></form>` : ''}
 ${owner ? `<br><form method="post" action="/g/${id}/toggle"><button class="btn">Owner: toggle Plus</button></form>` : ''}`, q.u));
 });
@@ -340,7 +366,7 @@ app.get('/g/:id/checkout', who, mine, (q, s) => {
 <select name="method"><option>Credit / Debit card</option><option>PayPal</option><option>Apple Pay</option><option>Google Pay</option></select>
 <label class="mut"><input type="checkbox" required style="width:auto"> I agree to the Terms and the monthly billing.</label>
 <div class="row"><button class="btn p">Pay $7.99</button><a class="btn" href="/g/${id}">Cancel</a></div></form>
-<p class="mut">Free during launch: no real payment is taken.</p></div>`, q.u));
+<p class="mut">Free during launch: no real payment is taken. Lunaly changes its name and logo in your server as soon as you pay.</p></div>`, q.u));
 });
 app.post('/g/:id/checkout', who, mine, (q, s) => { if (!LIVE) { Object.assign(gd(q.g.id), { plus: true, paidAt: Date.now() }); save(); brand(q.g.id).catch(() => {}); } s.redirect('/g/' + q.g.id); });
 app.post('/g/:id/cancel', who, mine, (q, s) => { if (!LIVE) { gd(q.g.id).plus = false; save(); brand(q.g.id).catch(() => {}); } s.redirect('/g/' + q.g.id); });
@@ -356,14 +382,11 @@ const CAD_CSS = `
 .pr{display:flex;align-items:center;gap:14px}.pr b{font-size:20px;display:block}
 .av{width:58px;height:58px;border-radius:50%;object-fit:cover;background:linear-gradient(135deg,var(--a),var(--b));display:grid;place-items:center;font-weight:800;color:#08110d;font-size:22px;flex:none;position:relative}
 .avw{position:relative;flex:none}.dot{position:absolute;right:0;bottom:0;width:15px;height:15px;border-radius:50%;border:3px solid #17191f;background:#8a8f98}.dot.on{background:#2ee6a6;box-shadow:0 0 10px #2ee6a6}
-.shift{width:100%;margin-top:16px;padding:13px;border-radius:14px;border:1px solid rgba(46,230,166,.5);background:rgba(46,230,166,.14);color:#2ee6a6;font:700 15px inherit;cursor:pointer;transition:all .25s}
+.shift{width:100%;margin-top:16px;padding:13px;border-radius:14px;border:1px solid rgba(46,230,166,.5);background:rgba(46,230,166,.14);color:#2ee6a6;font-family:inherit;font-weight:700;font-size:15px;cursor:pointer;transition:all .25s}
 .shift:hover{background:rgba(46,230,166,.24);transform:translateY(-2px)}.shift.end{border-color:rgba(255,106,106,.55);background:rgba(255,106,106,.14);color:#ff8a8a}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px}.chip input{display:none}
 .chip span{display:inline-block;padding:9px 18px;border-radius:12px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.07);cursor:pointer;font-size:14px;font-weight:600;transition:all .2s}
 .chip span:hover{background:rgba(255,255,255,.14)}.chip input:checked+span{border-color:var(--a);background:rgba(255,255,255,.18);box-shadow:0 0 0 3px rgba(255,255,255,.06),0 0 20px -4px var(--a)}
-.lbl{font-size:13px;color:rgba(255,255,255,.7);margin-top:8px;display:block}
-.pill{display:inline-block;padding:3px 12px;border-radius:99px;font-size:12px;font-weight:700;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08)}
-.pill.live{color:#2ee6a6;border-color:rgba(46,230,166,.5)}
 .t-warrant{color:#ff8a8a}.t-bolo{color:#ffb454}.t-citation{color:#ffd24d}.t-arrest{color:#7cc4ff}.t-warning{color:#ffb454}.t-note{color:#43e0ff}
 .pill[class*=t-]{border-color:currentColor}
 .ol,.fd{max-height:330px;overflow:auto}
@@ -493,6 +516,9 @@ const tile = (id, p, href, name, desc, plusOnlyTile) => plusOnlyTile && !p
   ? `<div class="glass card rv hov" style="opacity:.8"><span class="tag">PLUS</span><h3>${name}</h3><p class="mut">${desc}</p><form method="post" action="/g/${id}/buy"><button class="btn">Unlock</button></form></div>`
   : `<a class="glass card rv hov" href="/g/${id}/${href}" style="display:block"><h3>${name}</h3><p class="mut">${desc}</p></a>`;
 const tiles = (id, p) => `<div class="grid">${[
+  ['departments', 'Departments', 'Create departments, link roles and manage rosters.'],
+  ['applications', 'Applications', 'Review applicants. Accepted members get their role automatically.', 1],
+  ['public', 'Public Page', 'Put your server on the Lunaly directory.', 1],
   ['live', 'Live Players', 'See where everyone is in your ER:LC server.'],
   ['mod', 'Mod Panel', 'Send hints, messages, PMs, kicks and bans.'],
   ['logs', 'Server Logs', 'Joins, kills and command usage.'],
@@ -502,7 +528,7 @@ const tiles = (id, p) => `<div class="grid">${[
   ['cad', 'CAD', 'Warrants, BOLOs, citations and arrests.', 1],
   ['wrapped', 'Wrapped ' + WY, 'Your server year in review, with music.'],
 ].map(t => tile(id, p, t[0], t[1], t[2], t[3])).join('')}</div>`;
-const extraHtml = (G, id) => !G.plus ? '' : `<br><div class="glass card"><h3>Alerts channel</h3><p class="mut">Safe zone alerts are posted here. Turn on Developer Mode in Discord, right click the channel and copy its ID.</p>
+const extraHtml = (G, id) => !G.plus ? '' : `<br><div class="glass card"><h3>Alerts channel</h3><p class="mut">Safe zone alerts and new department applications are posted here. Turn on Developer Mode in Discord, right click the channel and copy its ID.</p>
 <form method="post" action="/g/${id}/alert"><input name="ch" placeholder="Channel ID" value="${esc(G.alertCh)}"><button class="btn p">Save</button></form></div><br>
 <div class="glass card"><h3>Recent activity</h3>${G.activity.length ? `<table>${G.activity.slice(0, 10).map(a => `<tr><td class="mut">${when(a.t)}</td><td>${esc(a.by)}</td><td>${esc(a.text)}</td></tr>`).join('')}</table>` : '<p class="mut">Nothing yet.</p>'}</div>`;
 app.post('/g/:id/alert', who, mine, plusOnly, (q, s) => { gd(q.g.id).alertCh = String(q.body.ch || '').replace(/\D/g, '').slice(0, 25); save(); s.redirect('/g/' + q.g.id); });
@@ -615,6 +641,182 @@ app.post('/g/:id/rem/:rid/:a', who, mine, plusOnly, async (q, s) => {
   save(); go(s, id, 'reminders', 'ok', 'Done.');
 });
 
+/* ------------- Departments, applications, public server pages ------------- */
+const DCOL = c => /^#[0-9a-f]{6}$/i.test(c) ? c : '#7cc4ff';
+const slugify = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'server';
+const depLimit = G => G.plus ? 25 : 3;
+const dfields = d => `<input name="name" placeholder="Department name (e.g. Police Department)" required maxlength="40" value="${esc(d.name)}">
+<div class="row" style="margin:0"><input name="short" placeholder="Short tag (PD)" maxlength="6" value="${esc(d.short)}" style="flex:1"><input name="color" type="color" value="${DCOL(d.color)}" style="flex:0 0 90px"></div>
+<textarea name="desc" rows="2" maxlength="300" placeholder="What does this department do?">${esc(d.desc)}</textarea>
+<input name="role" placeholder="Discord role ID given on acceptance (optional)" maxlength="25" value="${esc(d.role)}">
+<textarea name="qs" rows="3" maxlength="600" placeholder="Application questions, one per line (max 5)">${esc((d.questions || []).join('\n'))}</textarea>
+<label class="mut"><input type="checkbox" name="open" style="width:auto"${d.open ? ' checked' : ''}> Applications open (Lunaly+)</label>`;
+const readDept = b => ({
+  name: String(b.name || '').trim().slice(0, 40), short: String(b.short || '').trim().slice(0, 6).toUpperCase(), color: DCOL(b.color),
+  desc: String(b.desc || '').trim().slice(0, 300), role: String(b.role || '').replace(/\D/g, '').slice(0, 25),
+  questions: String(b.qs || '').split('\n').map(x => x.trim().slice(0, 150)).filter(Boolean).slice(0, 5), open: b.open === 'on',
+});
+// give or take a Discord role (needs Manage Roles, and the Lunaly role must sit above the department role)
+const roleSet = async (gid, uid, role, add) => {
+  if (!role) return;
+  const c = clients.base; if (!c) throw Error('The bot is offline.');
+  try { await c.rest[add ? 'put' : 'delete'](Routes.guildMemberRole(gid, uid, role), { reason: 'Lunaly departments' }); }
+  catch (e) {
+    if (e.code === 50013) throw Error('Lunaly cannot manage that role. Give it Manage Roles and move the Lunaly role above the department role.');
+    if (e.code === 10011 || e.code === 10007) throw Error('Role or member not found. Check the role ID and that the person is in your server.');
+    throw Error('Discord refused the role change.');
+  }
+};
+const deptCard = (id, d) => `<div class="glass card dept" style="--c:${DCOL(d.color)}"><div class="row" style="margin:0 0 8px"><span class="tag" style="background:${DCOL(d.color)}">${esc(d.short || 'DEPT')}</span><span class="mut">${d.members.length} member${d.members.length === 1 ? '' : 's'}</span></div>
+<form method="post" action="/g/${id}/depts/${d.id}">${dfields(d)}<button class="btn p">Save</button></form>
+<details style="padding:14px 0 0"><summary>Roster</summary>
+<form method="post" action="/g/${id}/depts/${d.id}/add" class="row"><input name="uid" placeholder="Add member by Discord user ID" style="flex:1;margin:0"><button class="btn">Add</button></form>
+<table>${d.members.map(m => `<tr><td>${esc(m.name)}</td><td class="mut">${when(m.t)}</td><td><form method="post" action="/g/${id}/depts/${d.id}/rm"><input type="hidden" name="uid" value="${esc(m.uid)}"><button class="btn">Remove</button></form></td></tr>`).join('') || '<tr><td class="mut">Nobody yet.</td></tr>'}</table></details>
+<form method="post" action="/g/${id}/depts/${d.id}/del"><button class="btn" style="margin-top:12px">Delete department</button></form></div>`;
+app.get('/g/:id/departments', who, mine, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id;
+  s.send(sub(q, 'Departments', `${flash(q)}${G.plus ? '' : '<div class="glass card" style="margin-bottom:16px"><p class="mut" style="margin:0">Free servers get up to 3 departments with manual rosters. Lunaly+ unlocks applications, automatic roles, a public page and up to 25 departments.</p></div>'}
+${G.depts.length < depLimit(G) ? `<form class="glass card" method="post" action="/g/${id}/depts"><h3>New department</h3>${dfields({ color: '#7cc4ff', open: true, questions: [] })}<button class="btn p">Create department</button></form><br>` : `<div class="glass card"><p class="mut" style="margin:0">Department limit reached (${depLimit(G)}).</p></div><br>`}
+<div class="grid">${G.depts.map(d => deptCard(id, d)).join('')}</div>`));
+});
+app.post('/g/:id/depts', who, mine, (q, s) => {
+  const G = gd(q.g.id), d = readDept(q.body);
+  if (!d.name || G.depts.length >= depLimit(G)) return go(s, q.g.id, 'departments', 'err', `Enter a name. Limit: ${depLimit(G)} departments.`);
+  G.depts.push({ id: rid(), ...d, members: [] });
+  act(G, q.u.user.username, 'Created department ' + d.name); save(); go(s, q.g.id, 'departments', 'ok', 'Department created.');
+});
+const deptOf = q => gd(q.g.id).depts.find(x => x.id === q.params.did);
+app.post('/g/:id/depts/:did', who, mine, (q, s) => {
+  const d = deptOf(q), n = readDept(q.body);
+  if (d && n.name) { Object.assign(d, n); act(gd(q.g.id), q.u.user.username, 'Edited department ' + n.name); save(); }
+  go(s, q.g.id, 'departments', 'ok', d ? 'Saved.' : 'Department not found.');
+});
+app.post('/g/:id/depts/:did/del', who, mine, (q, s) => {
+  const G = gd(q.g.id), d = deptOf(q);
+  if (d) { G.depts = G.depts.filter(x => x !== d); G.apps = G.apps.filter(a => a.dept !== d.id); act(G, q.u.user.username, 'Deleted department ' + d.name); save(); }
+  go(s, q.g.id, 'departments', 'ok', 'Department deleted.');
+});
+app.post('/g/:id/depts/:did/add', who, mine, async (q, s) => {
+  const G = gd(q.g.id), d = deptOf(q), uid = String(q.body.uid || '').replace(/\D/g, '');
+  if (!d || !uid) return go(s, q.g.id, 'departments', 'err', 'Enter a Discord user ID.');
+  if (d.members.some(m => m.uid === uid)) return go(s, q.g.id, 'departments', 'err', 'Already in this department.');
+  let name = uid; try { const u = await clients.base.users.fetch(uid); name = u.globalName || u.username; } catch { return go(s, q.g.id, 'departments', 'err', 'That Discord user ID was not found.'); }
+  d.members.push({ uid, name, t: Date.now() });
+  let warn = ''; try { await roleSet(q.g.id, uid, d.role, true); } catch (e) { warn = ' But ' + e.message; }
+  act(G, q.u.user.username, `Added ${name} to ${d.name}`); save();
+  go(s, q.g.id, 'departments', warn ? 'err' : 'ok', `${name} added to ${d.name}.${warn}`);
+});
+app.post('/g/:id/depts/:did/rm', who, mine, async (q, s) => {
+  const G = gd(q.g.id), d = deptOf(q), uid = String(q.body.uid || '');
+  if (!d) return go(s, q.g.id, 'departments', 'err', 'Department not found.');
+  const m = d.members.find(x => x.uid === uid); d.members = d.members.filter(x => x !== m);
+  let warn = ''; try { await roleSet(q.g.id, uid, d.role, false); } catch (e) { warn = ' But ' + e.message; }
+  if (m) act(G, q.u.user.username, `Removed ${m.name} from ${d.name}`); save();
+  go(s, q.g.id, 'departments', warn ? 'err' : 'ok', `Member removed.${warn}`);
+});
+
+// applications inbox (Lunaly+)
+app.get('/g/:id/applications', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id;
+  const card = a => {
+    const d = G.depts.find(x => x.id === a.dept) || { name: 'Deleted department', color: '#999' };
+    return `<div class="glass card dept" style="--c:${DCOL(d.color)}"><div class="row" style="margin:0"><b>${esc(a.name)}</b><span class="tag" style="background:${DCOL(d.color)}">${esc(d.name)}</span><span class="mut">${when(a.t)}</span></div>
+${a.answers.map(x => `<p style="margin:10px 0 0"><span class="mut">${esc(x.q)}</span><br>${esc(x.a)}</p>`).join('')}
+${a.status === 'pending' ? `<div class="row"><form method="post" action="/g/${id}/apps/${a.id}/accept"><button class="btn p">Accept</button></form><form method="post" action="/g/${id}/apps/${a.id}/deny"><button class="btn">Deny</button></form></div>` : `<p class="mut" style="margin:10px 0 0">${a.status === 'accepted' ? 'Accepted' : 'Denied'} by ${esc(a.by)}</p>`}</div>`;
+  };
+  const pend = G.apps.filter(a => a.status === 'pending'), done = G.apps.filter(a => a.status !== 'pending').slice(0, 30);
+  s.send(sub(q, 'Applications', `${flash(q)}<h3>Pending (${pend.length})</h3><div class="grid">${pend.map(card).join('') || '<div class="glass card"><p class="mut" style="margin:0">No pending applications.</p></div>'}</div>
+${done.length ? `<h3 style="margin-top:30px">Recent decisions</h3><div class="grid">${done.map(card).join('')}</div>` : ''}${G.pub && G.slug ? '' : `<p class="mut" style="margin-top:24px">Players apply on your public page. <a href="/g/${id}/public" style="text-decoration:underline">Turn it on</a>.</p>`}`));
+});
+app.post('/g/:id/apps/:aid/:a', who, mine, plusOnly, async (q, s) => {
+  const G = gd(q.g.id), a = G.apps.find(x => x.id === q.params.aid), d = a && G.depts.find(x => x.id === a.dept);
+  if (!a || a.status !== 'pending') return go(s, q.g.id, 'applications', 'err', 'Application not found.');
+  const dm = (t, m) => clients.base?.users.fetch(a.uid).then(u => u.send(ui(t, m))).catch(() => {});
+  a.by = q.u.user.username;
+  if (q.params.a === 'deny') {
+    a.status = 'denied'; act(G, a.by, `Denied ${a.name} for ${d ? d.name : 'a department'}`); save();
+    dm('Application update', `Your application to **${d ? d.name : 'a department'}** in **${G.name}** was not accepted this time.`);
+    return go(s, q.g.id, 'applications', 'ok', 'Application denied.');
+  }
+  a.status = 'accepted'; let warn = '';
+  if (d) {
+    if (!d.members.some(m => m.uid === a.uid)) d.members.push({ uid: a.uid, name: a.name, t: Date.now() });
+    try { await roleSet(q.g.id, a.uid, d.role, true); } catch (e) { warn = e.message; }
+  }
+  act(G, a.by, `Accepted ${a.name} into ${d ? d.name : 'a department'}`); save();
+  dm('Application accepted', `Welcome to **${d ? d.name : 'the department'}** in **${G.name}**!`);
+  go(s, q.g.id, 'applications', warn ? 'err' : 'ok', warn ? 'Accepted, but ' + warn : 'Accepted' + (d && d.role ? ' and role assigned.' : '.'));
+});
+
+// public page settings (Lunaly+)
+app.get('/g/:id/public', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), id = q.g.id;
+  s.send(sub(q, 'Public Page', `${flash(q)}<form class="glass card" method="post" action="/g/${id}/public"><h3>Your page on the Lunaly directory</h3>
+<label class="mut"><input type="checkbox" name="pub" style="width:auto"${G.pub ? ' checked' : ''}> List my server publicly</label>
+<span class="lbl">Page address</span><input name="slug" maxlength="30" placeholder="my-server" value="${esc(G.slug || slugify(q.g.name))}">
+<span class="lbl">About</span><textarea name="about" rows="4" maxlength="500" placeholder="Tell people what your server is about">${esc(G.about)}</textarea>
+<span class="lbl">Discord invite link</span><input name="invite" maxlength="80" placeholder="https://discord.gg/..." value="${esc(G.invite)}">
+<label class="mut"><input type="checkbox" name="showCode" style="width:auto"${G.showCode ? ' checked' : ''}> Show the ER:LC join code publicly</label>
+<button class="btn p">Save</button></form>
+${G.pub && G.slug ? `<br><div class="glass card"><p style="margin:0">Your page: <a href="/s/${esc(G.slug)}" style="text-decoration:underline">${esc(BASE)}/s/${esc(G.slug)}</a></p></div>` : ''}`));
+});
+app.post('/g/:id/public', who, mine, plusOnly, (q, s) => {
+  const G = gd(q.g.id), b = q.body, slug = slugify(b.slug || q.g.name), inv = String(b.invite || '').trim();
+  if (Object.entries(D.guilds).some(([k, v]) => k !== q.g.id && v.slug === slug)) return go(s, q.g.id, 'public', 'err', 'That page address is taken. Pick another.');
+  if (inv && !/^https:\/\/(discord\.gg|discord\.com\/invite)\/[\w-]+$/.test(inv)) return go(s, q.g.id, 'public', 'err', 'Use a Discord invite link like https://discord.gg/yourcode');
+  Object.assign(G, { slug, pub: b.pub === 'on', about: String(b.about || '').trim().slice(0, 500), invite: inv, showCode: b.showCode === 'on' });
+  act(G, q.u.user.username, G.pub ? 'Published the public page' : 'Saved the public page'); save(); pubTick();
+  go(s, q.g.id, 'public', 'ok', 'Saved.');
+});
+
+// public pages (no login needed to look)
+const PUB = new Map(); // live player counts for public servers, refreshed in the background
+const pubGuild = slug => Object.entries(D.guilds).find(([, v]) => v.plus && v.pub && v.slug === slug);
+const sIcon = G => G.icon ? `<img class="sicon" src="${esc(G.icon)}" alt="">` : `<div class="sicon">${esc((G.name || '?')[0].toUpperCase())}</div>`;
+app.get('/servers', (q, s) => {
+  const u = S.get(cookie(q).sid), L = Object.entries(D.guilds).filter(([, g]) => g.plus && g.pub && g.slug);
+  s.send(page(`<div class="hero" style="padding:40px 20px 10px"><h1>Servers</h1><p class="mut" style="font-size:20px">ER:LC communities running on ${esc(NAME)}.</p></div>
+<div class="grid">${L.map(([id, g]) => { const st = PUB.get(id); return `<a class="glass card rv hov" href="/s/${esc(g.slug)}" style="display:block"><div class="sh" style="gap:14px">${sIcon(g)}<div><h3 style="margin:0">${esc(g.name)}</h3><span class="mut">${st ? st.cur + '/' + st.max + ' in game' : 'Status unavailable'}</span></div></div>
+<p class="mut">${esc((g.about || 'An ER:LC community on Lunaly.').slice(0, 110))}</p><div class="row" style="margin:0"><span class="pill">${g.depts.length} department${g.depts.length === 1 ? '' : 's'}</span>${g.depts.some(d => d.open) ? '<span class="pill live">Hiring</span>' : ''}</div></a>`; }).join('') || '<div class="glass card"><p class="mut" style="margin:0">No public servers yet. Get Lunaly+ and publish yours first.</p></div>'}</div>`, u));
+});
+app.get('/s/:slug', (q, s) => {
+  const u = S.get(cookie(q).sid), f = pubGuild(q.params.slug);
+  if (!f) return s.status(404).send(page('<div class="hero"><h1>Not found</h1><p class="mut">This server page does not exist.</p><a class="btn p" href="/servers">Browse servers</a></div>', u));
+  const [id, G] = f, st = PUB.get(id), on = Object.values(G.shifts).filter(v => v.on).length;
+  s.send(page(`${flash(q)}<div class="glass card"><div class="sh">${sIcon(G)}<div><h1>${esc(G.name)}</h1><div class="row" style="margin:6px 0 0"><span class="tag">PLUS</span>${st ? `<span class="pill live">${st.cur}/${st.max} in game</span>` : '<span class="pill">Status unavailable</span>'}<span class="pill">${on} staff on shift</span>${G.showCode && st && st.code ? `<span class="pill">Code ${esc(st.code)}</span>` : ''}</div></div>
+${G.invite ? `<div class="row" style="margin:0 0 0 auto"><a class="btn p" href="${esc(G.invite)}">Join Discord</a></div>` : ''}</div>${G.about ? `<p class="mut" style="margin:18px 0 0">${esc(G.about)}</p>` : ''}</div>
+<h2 class="sec rv" style="margin-top:50px">Departments</h2>
+<div class="grid">${G.depts.map(d => `<div class="glass card rv hov dept" style="--c:${DCOL(d.color)}"><span class="tag" style="background:${DCOL(d.color)}">${esc(d.short || 'DEPT')}</span><h3>${esc(d.name)}</h3><p class="mut">${esc(d.desc)}</p><div class="row"><span class="pill">${d.members.length} member${d.members.length === 1 ? '' : 's'}</span>${d.open ? `<a class="btn p" href="/s/${esc(G.slug)}/apply/${d.id}">Apply</a>` : '<span class="pill">Applications closed</span>'}</div></div>`).join('') || '<div class="glass card"><p class="mut" style="margin:0">No departments yet.</p></div>'}</div>`, u));
+});
+app.get('/s/:slug/apply/:did', who, (q, s) => {
+  const f = pubGuild(q.params.slug), d = f && f[1].depts.find(x => x.id === q.params.did);
+  if (!d || !d.open) return s.redirect('/servers');
+  const G = f[1];
+  s.send(page(`<div class="row" style="margin:0 0 10px"><a class="btn" href="/s/${esc(G.slug)}">Back</a></div><h1>Apply: ${esc(d.name)}</h1>${flash(q)}
+<form class="glass card dept" style="--c:${DCOL(d.color)}" method="post"><p class="mut">Applying as <b>${esc(q.u.user.global_name || q.u.user.username)}</b> to ${esc(G.name)}. You must be in their Discord server.</p>
+${d.questions.map((x, i) => `<span class="lbl">${esc(x)}</span><textarea name="a${i}" rows="3" maxlength="800" required></textarea>`).join('') || '<p class="mut">No questions. Just send it in.</p>'}
+<button class="btn p">Submit application</button></form>`, q.u));
+});
+app.post('/s/:slug/apply/:did', who, async (q, s) => {
+  const f = pubGuild(q.params.slug), d = f && f[1].depts.find(x => x.id === q.params.did);
+  if (!d || !d.open) return s.redirect('/servers');
+  const [id, G] = f, uid = q.u.user.id, back = m => s.redirect(`/s/${G.slug}/apply/${d.id}?err=${encodeURIComponent(m)}`);
+  if (G.apps.some(a => a.uid === uid && a.dept === d.id && a.status === 'pending')) return back('You already have a pending application for this department.');
+  if (d.members.some(m => m.uid === uid)) return back('You are already in this department.');
+  try { await clients.base.rest.get(Routes.guildMember(id, uid)); } catch { return back('Join the Discord server first' + (G.invite ? ': ' + G.invite : '.')); }
+  const a = { id: rid(), dept: d.id, uid, name: q.u.user.global_name || q.u.user.username, t: Date.now(), status: 'pending', answers: d.questions.map((x, i) => ({ q: x, a: String(q.body['a' + i] || '').trim().slice(0, 800) })) };
+  G.apps.unshift(a); G.apps = G.apps.slice(0, 300); save();
+  if (G.alertCh) clients.base?.channels.fetch(G.alertCh).then(c => c?.send(ui('New application', `**${a.name}** applied to **${d.name}**.`, [link('Review', `${BASE}/g/${id}/applications`)]))).catch(() => {});
+  s.redirect(`/s/${G.slug}?ok=${encodeURIComponent('Application sent to ' + d.name + '. You will get a DM when staff decide.')}`);
+});
+const pubTick = async () => {
+  for (const [id, G] of Object.entries(D.guilds)) {
+    if (!(G.plus && G.pub && G.slug && G.key)) continue;
+    try { const L = await live(id); PUB.set(id, { cur: L.cur, max: L.max, code: L.code }); } catch { PUB.delete(id); }
+  }
+};
+setInterval(pubTick, 45000); setTimeout(pubTick, 5000);
+
 // background workers: reminders every 15s, safe zone alerts every 20s
 setInterval(() => {
   const t = Date.now();
@@ -670,7 +872,7 @@ const wrappedCmd = i => {
 };
 
 const WRAP_CSS = `
-.cdt{font-size:clamp(64px,15vw,160px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;margin:18px 0;background:linear-gradient(90deg,#fff,var(--a),var(--b),#fff);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 6s linear infinite}
+.cdt{font-size:clamp(64px,15vw,160px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;margin:18px 0}
 #wv{position:fixed;inset:0;z-index:100;color:#fff;overflow:hidden;cursor:pointer;user-select:none;-webkit-user-select:none}
 #wc{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .wbars{position:absolute;top:14px;left:14px;right:14px;display:flex;gap:5px;z-index:3}
@@ -679,7 +881,7 @@ const WRAP_CSS = `
 .wbars .d b{width:100%}.wbars .a b{animation:wfill linear forwards}
 @keyframes wfill{to{width:100%}}
 .wtop{position:absolute;top:30px;right:14px;display:flex;gap:8px;z-index:3}
-.wb{padding:7px 14px;border-radius:99px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.3);color:#fff;font:600 13px inherit;cursor:pointer;backdrop-filter:blur(8px)}
+.wb{padding:7px 14px;border-radius:99px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.3);color:#fff;font-family:inherit;font-weight:600;font-size:13px;cursor:pointer;backdrop-filter:blur(8px)}
 .wst{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:80px 24px 40px;z-index:2}
 .ws{max-width:900px;width:100%}
 .ws>*{opacity:0;animation:wup .85s cubic-bezier(.2,.8,.2,1) forwards}
@@ -808,6 +1010,7 @@ const globalSlides = () => {
   const add = (top, n, suffix, sub) => n > 0 && S.push({ t: 'stat', top, n, suffix, sub });
   add('This year Lunaly powered', gs.length, ' servers', 'running ER:LC sessions like pros');
   add('Staff clocked in for', hrs(gs.reduce((a, g) => a + shiftMs(g), 0)), ' hours', 'of patrols, moderation and chaos');
+  add('Communities built', gs.reduce((a, g) => a + (g.depts || []).length, 0), ' departments', 'each with its own roster and roles');
   add('Your CAD teams logged', gs.reduce((a, g) => a + (g.records || []).length, 0), ' records', 'warrants, BOLOs, citations and arrests');
   add('Lunaly+ servers', gs.filter(g => g.plus).length, '', 'leveling up their communities');
   add('Safe zones drawn on the map', gs.reduce((a, g) => a + (g.zones || []).length, 0), '', 'keeping every city in check');
@@ -822,12 +1025,14 @@ const serverSlides = (G, name) => {
   const add = (top, n, suffix, sub) => n > 0 && S.push({ t: 'stat', top, n, suffix, sub });
   add('Your staff clocked in for', hrs(shiftMs(G)), ' hours', `across ${Object.keys(G.shifts).length} staff members`);
   if (top.length) S.push({ t: 'list', top: 'Your top staff', items: top.map(([n, ms]) => [n, dur(ms)]) });
+  add('You built', G.depts.length, ' departments', 'each with its own roster');
+  add('Members across your departments', G.depts.reduce((a, d) => a + d.members.length, 0), '', 'serving your community');
   add('Your CAD logged', G.records.length, ' records', tt[0] ? `Most common: ${tt[0][0]} (${tt[0][1]})` : '');
   if (tt.length > 1) S.push({ t: 'list', top: 'Your CAD breakdown', items: tt.slice(0, 5).map(([k, v]) => [k, v + ' records']) });
   add('You protected your city with', G.zones.length, ' safe zones', 'drawn right on the live map');
   add('Lunaly+ reminders set up', G.reminders.length, '', 'so nobody could say they did not know');
   add('Actions logged in the dashboard', G.activity.length, '', 'recent mod and admin activity');
-  if (S.length === 1) S.push({ t: 'intro', top: 'Your story starts now', title: 'Just getting going', sub: 'Use /shift, the CAD and safe zones, then come back next year.' });
+  if (S.length === 1) S.push({ t: 'intro', top: 'Your story starts now', title: 'Just getting going', sub: 'Use /shift, departments, the CAD and safe zones, then come back next year.' });
   S.push({ t: 'outro', title: "That's a wrap", sub: `Thanks for running ${name} with ${NAME} in ${WY}.` });
   return S;
 };
@@ -894,7 +1099,7 @@ app.get('/g/:id/wrapped/checkout', who, mine, (q, s) => {
 app.post('/g/:id/wrapped/checkout', who, mine, (q, s) => { if (!LIVE) { gd(q.g.id).wrapped = true; save(); } s.redirect(`/g/${q.g.id}/wrapped`); });
 
 
-/* ------------- Lunaly+ branding: same bot, Plus nickname and logo in that server ------------- */
+/* ------------- Lunaly+ branding: same bot, Plus nickname and logo in that server (automatic on upgrade) ------------- */
 let PLUS_AVATAR = '';
 const PLUS_NICK = E.PLUS_NICK || 'Lunaly+';
 const loadPlusLogo = async () => {
@@ -904,13 +1109,14 @@ const loadPlusLogo = async () => {
 const brand = async id => {
   const c = clients.base; if (!c) throw Error('The bot is offline.');
   if (!PLUS_AVATAR) await loadPlusLogo();
-  const G = gd(id), on = G.plus, body = { nick: on ? PLUS_NICK : null };
+  const G = gd(id), on = G.plus, body = { nick: on ? (G.nick || PLUS_NICK) : null };
   if (on ? PLUS_AVATAR : true) body.avatar = on ? PLUS_AVATAR : null;
-  try { await c.rest.patch(Routes.guildMember(id, '@me'), { body }); G.branded = on; save(); }
+  try { await c.rest.patch(Routes.guildMember(id, '@me'), { body }); G.branded = on; G.brandErr = ''; save(); }
   catch (e) {
-    if (e.code === 50013) throw Error('Lunaly needs the Change Nickname permission. Give it that permission in Server Settings > Roles, or re-invite it with the Invite button on the home page, then press Apply again.');
-    if (e.code === 10004 || e.code === 10007 || e.code === 50001) throw Error('Lunaly is not in that server yet. Invite it first.');
-    throw Error('Discord refused the change: ' + (e.message || e));
+    const m = e.code === 50013 ? 'Lunaly needs the Change Nickname permission. Give it that permission in Server Settings > Roles, or re-invite it with the Invite button on the home page, then press Apply again.'
+      : [10004, 10007, 50001].includes(e.code) ? 'Lunaly is not in that server yet. Invite it first.'
+      : 'Discord refused the change: ' + (e.message || e);
+    G.branded = false; G.brandErr = m; save(); throw Error(m);
   }
 };
 clients.base?.once('clientReady', async () => {
@@ -919,7 +1125,9 @@ clients.base?.once('clientReady', async () => {
 });
 clients.base?.on('guildCreate', g => { if (gd(g.id).plus) brand(g.id).catch(() => {}); });
 app.post('/g/:id/brand', who, mine, plusOnly, async (q, s) => {
-  try { await brand(q.g.id); go(s, q.g.id, '', 'ok', `Done. Lunaly now shows as "${PLUS_NICK}"${PLUS_AVATAR ? ' with the Plus logo' : ' (no plus-logo.png found, so the logo was not changed)'} in your server.`); }
+  const G = gd(q.g.id);
+  if (q.body.nick !== undefined) { G.nick = String(q.body.nick).trim().slice(0, 32); save(); }
+  try { await brand(q.g.id); go(s, q.g.id, '', 'ok', `Done. Lunaly now shows as "${G.nick || PLUS_NICK}"${PLUS_AVATAR ? ' with the Plus logo' : ' (no plus-logo.png found, so the logo was not changed)'} in your server.`); }
   catch (e) { go(s, q.g.id, '', 'err', e.message); }
 });
 
