@@ -31,6 +31,8 @@ const THEMES = {
   christmas: { n: 'Christmas', a: '#ff4d5e', b: '#2ee6a6', bg1: '#4a0a18', bg2: '#05382a', snow: 1 },
   frost: { n: 'Frost', a: '#7cc4ff', b: '#c9b6ff', bg1: '#0d2347', bg2: '#16345c', snow: 1 },
   gold: { n: 'Golden Eve', a: '#ffcf5c', b: '#ff7a59', bg1: '#3d2706', bg2: '#2a0d0d', snow: 1 },
+  newyear: { n: 'Lunaly New Year 2027', a: '#ffd76a', b: '#ff5ec4', bg1: '#141a4a', bg2: '#3a0f45', snow: 0, fw: 1 },
+  newyearblack: { n: 'Lunaly New Year 2027 Black', a: '#ffd76a', b: '#fff1c1', bg1: '#171205', bg2: '#0d0d0d', base: '#000000', snow: 0, fw: 1 },
   midnight: { n: 'Midnight', a: '#8b7bff', b: '#43e0ff', bg1: '#140f33', bg2: '#0a1a2e', snow: 0 },
 };
 
@@ -172,24 +174,101 @@ const boot = (key, token, cmds, handler, status) => {
 boot('base', E.LUNALY_TOKEN, CMDS, i => run(i), 'Lunaly is the best');
 boot('theme', E.THEME_TOKEN, [mk('theme', 'Change the Lunaly website theme', c =>
   c.addStringOption(o => o.setName('name').setDescription('Theme').setRequired(true).addChoices(...Object.entries(THEMES).map(([v, t]) => ({ name: t.n, value: v }))))),
+  mk('newyear', 'Launch Lunaly New Year 2027', c => c.addStringOption(o => choice(o, 'style', 'Color', 'Black'))),
   mk('wrapped', 'Control the Lunaly Wrapped release', c => c.addStringOption(o => choice(o, 'action', 'Countdown', 'Release', 'Reset')))],
   async i => {
     if (!i.isChatInputCommand()) return;
     if (i.user.id !== E.OWNER_ID) return i.reply(eph(ui('Owner only')));
+    if (i.commandName === 'newyear') return newYearCmd(i);
     if (i.commandName === 'wrapped') return wrappedCmd(i);
-    D.theme = i.options.getString('name'); save();
+    D.theme = i.options.getString('name'); D.themeAt = Date.now(); save();
     i.reply(ui('Theme updated', `Website is now **${THEMES[D.theme].n}**.`, [link('View site', BASE)]));
   }, 'Themes');
 
 /* ------------- website ------------- */
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+/* ------------- New Year 2027: fireworks, banner, live theme switching ------------- */
+const nyClient = () => {
+  const bar = document.createElement('div');
+  bar.className = 'glass';
+  bar.style.cssText = 'max-width:1000px;margin:10px auto;padding:18px;text-align:center;font-size:clamp(22px,4vw,38px);font-weight:800';
+  document.querySelector('main').before(bar);
+  const end = new Date(2027, 0, 1).getTime();
+  const tick = () => {
+    const t = Math.ceil((end - Date.now()) / 1000);
+    bar.textContent = t <= 0 ? '🎆 Happy New Year 2027! 🎆'
+      : '✨ 2027 in ' + Math.floor(t / 86400) + 'd ' + Math.floor(t / 3600) % 24 + 'h ' + Math.floor(t / 60) % 60 + 'm ' + t % 60 + 's ✨';
+  };
+  tick(); setInterval(tick, 1000);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cv = document.createElement('canvas');
+  cv.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:8';
+  document.body.appendChild(cv);
+  const g = cv.getContext('2d');
+  const size = () => { cv.width = innerWidth; cv.height = innerHeight; };
+  size(); addEventListener('resize', size);
+  const colors = ['#ffd76a', '#ff5ec4', '#5ee6ff', '#8b7bff', '#6dffa8', '#ff6a4d', '#ffffff'];
+  const pick = () => colors[Math.random() * colors.length | 0];
+  let rockets = [], sparks = [], next = 0;
+  const start = performance.now();
+  const launch = x => rockets.push({ x: x || Math.random() * cv.width, y: cv.height, v: 9 + Math.random() * 5, top: cv.height * (.1 + Math.random() * .4), c: pick() });
+  const boom = r => {
+    const n = 70 + Math.random() * 60, two = pick();
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.283, v = Math.random() * 6 + 1;
+      sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, c: i % 2 ? r.c : two });
+    }
+  };
+  const frame = now => {
+    const show = now - start < 12000;
+    if (now > next) {
+      for (let i = show ? 3 : 1; i > 0; i--) launch();
+      next = now + (show ? 260 : 1300);
+    }
+    g.clearRect(0, 0, cv.width, cv.height);
+    rockets = rockets.filter(r => {
+      r.y -= r.v; g.globalAlpha = 1; g.fillStyle = r.c; g.fillRect(r.x, r.y, 3, 14);
+      if (r.y > r.top) return true;
+      boom(r); return false;
+    });
+    sparks = sparks.filter(p => {
+      const ox = p.x, oy = p.y;
+      p.x += p.vx; p.y += p.vy; p.vx *= .97; p.vy = p.vy * .97 + .07; p.life -= .014;
+      g.globalAlpha = Math.max(0, p.life); g.strokeStyle = p.c; g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(ox - p.vx * 2, oy - p.vy * 2); g.lineTo(p.x, p.y); g.stroke();
+      return p.life > 0;
+    });
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+  addEventListener('click', e => boom({ x: e.clientX, y: e.clientY, c: pick() }));
+};
+const NY_HTML = '<script>document.addEventListener("DOMContentLoaded",' + nyClient + ')</script>';
+// open pages reload by themselves when the theme changes
+const themeWatch = () => '<script>setInterval(function(){fetch("/api/theme").then(function(r){return r.json()}).then(function(d){if(d.v!==' + JSON.stringify(D.theme + (D.themeAt || 0)) + ')location.reload()}).catch(function(){})},5000)</script>';
+const newYearCmd = async i => {
+  const black = i.options.getString('style') === 'black';
+  D.theme = black ? 'newyearblack' : 'newyear'; D.themeAt = Date.now(); save();
+  clients.base?.user?.setActivity('Happy New Year 2027 🎆');
+  const wait = () => new Promise(r => setTimeout(r, 1200));
+  const frames = [
+    '🚀\n　　　　🚀\n　　　　　　　　🚀',
+    '💥　　　　✨\n　　　🎇\n　　　　　　　🚀',
+    '🎆　✨　🎇　✨　🎆\n✨　🎉　🥳　🎉　✨\n🎇　✨　🎆　✨　🎇',
+  ];
+  await i.reply(ui('Get ready...', frames[0]));
+  for (const f of frames.slice(1)) { await wait(); await i.editReply(ui('3... 2... 1...', f)); }
+  await wait();
+  await i.editReply(ui('🎆 Lunaly New Year 2027 🎆', frames[2] + '\n\nThe website is now in **' + THEMES[D.theme].n + '** style!', [link('See the fireworks', BASE)]));
+};
+
 const page = (body, u, wide) => {
   const t = THEMES[D.theme];
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(NAME)}</title>${LOGO ? `<link rel="icon" href="${esc(LOGO)}">` : ''}<style>
 :root{--a:${t.a};--b:${t.b}}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 body{margin:0;min-height:100vh;color:#fff;font:16px/1.5 -apple-system,"SF Pro Display",Inter,system-ui,sans-serif;
-background:radial-gradient(900px 600px at 10% 0,${t.bg1},transparent 60%),radial-gradient(900px 700px at 95% 100%,${t.bg2},transparent 60%),#06070a;background-attachment:fixed}
+background:radial-gradient(900px 600px at 10% 0,${t.bg1},transparent 60%),radial-gradient(900px 700px at 95% 100%,${t.bg2},transparent 60%),${t.base || '#06070a'};background-attachment:fixed}
 body:before,body:after{content:"";position:fixed;width:420px;height:420px;border-radius:50%;filter:blur(90px);opacity:.35;z-index:-1}
 body:before{background:var(--a);top:-120px;right:8%;animation:fl 14s ease-in-out infinite}
 body:after{background:var(--b);bottom:-140px;left:6%;animation:fl 18s ease-in-out infinite reverse}
@@ -244,7 +323,7 @@ summary:after{content:"+";float:right;transition:transform .3s}details[open] sum
 details p{animation:fi .4s ease;margin:12px 0 0}
 canvas#map{display:block;width:100%;border-radius:16px;background:rgba(0,0,0,.28)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rv{opacity:1;transform:none}}
-${WRAP_CSS}${wide ? 'main,nav{max-width:1500px}' : ''}</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}
+${WRAP_CSS}${wide ? 'main,nav{max-width:1500px}' : ''}</style></head><body>${t.snow ? '<canvas id="s"></canvas>' : ''}${t.fw ? NY_HTML : ''}${themeWatch()}
 <nav class="glass"><b style="display:flex;align-items:center;gap:10px">${LOGO ? `<img class="logo" src="${esc(LOGO)}" alt="">` : ''}${esc(NAME)}</b><a href="/">Home</a><a href="/#features">Features</a><a href="/#pricing">Pricing</a><a href="/servers">Servers</a><a href="/#faq">FAQ</a>${SUPPORT ? `<a href="${esc(SUPPORT)}">Support</a>` : ''}<a href="/wrapped">Wrapped</a><a href="/dash">Dashboard</a>${u ? `<span class="mut">${esc(u.user.username)}</span>` : '<a class="btn p" href="/login">Login</a>'}</nav>
 <main>${body}</main>
 <footer><div class="row"><a class="btn" href="${ids.base ? invite(ids.base) : '#'}">Invite Lunaly</a>${SUPPORT ? `<a class="btn" href="${esc(SUPPORT)}">Discord server</a>` : ''}<a class="btn" href="/servers">Servers</a><a class="btn" href="/dash">Dashboard</a></div>
@@ -1037,6 +1116,7 @@ const serverSlides = (G, name) => {
   return S;
 };
 
+app.get('/api/theme', (q, s) => s.set('Cache-Control', 'no-store').json({ v: D.theme + (D.themeAt || 0) }));
 app.get('/api/wrapped', (q, s) => s.set('Cache-Control', 'no-store').json(WS()));
 app.get('/api/wrapped/global', (q, s) => WS().s === 'live' ? s.json(globalSlides()) : s.sendStatus(403));
 app.get('/g/:id/api/wrapped', who, mine, (q, s) => { const G = gd(q.g.id); return WS().s === 'live' && wOk(G) ? s.json(serverSlides(G, q.g.name)) : s.sendStatus(403); });
